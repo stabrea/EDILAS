@@ -19,6 +19,12 @@ func frames(n: int = 5) -> void:
 	for i: int in n:
 		await process_frame
 func choose(game: Node, id: String) -> bool:
+	if id=="page:updates":
+		var tab := game.folio.book.find_child("Update",true,false) as Button
+		if tab:
+			tab.pressed.emit()
+			return game.stack.back()=="root:updates"
+		return false
 	for button: Button in game.folio.rows:
 		if button.get_meta("id", "") == id:
 			button.pressed.emit()
@@ -31,6 +37,11 @@ func simulated_flow(game: Node, label: String) -> void:
 	check(game.pages.update_available and choose(game,"download_update"), label + " available download action")
 	await frames()
 	check(not game.pages.update_downloading and game.pages.update_status.contains("invalid"), label + " invalid mocked download is rejected")
+	game.pages.update_downloading = true
+	game._install_after_download = true
+	game._update_refresh()
+	check(game.folio.rows.size()==1 and choose(game,"cancel_update"),label+" cancel available while downloading")
+	check(not game.pages.update_downloading and not game._install_after_download and game.pages.update_status.contains("canceled"),label+" cancel clears pending handoff")
 	var path := "user://updates/stage-" + Crypto.new().generate_random_bytes(16).hex_encode() + ".apk"
 	check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://updates")) == OK, label + " QA storage available")
 	var file := FileAccess.open(path,FileAccess.WRITE)
@@ -51,6 +62,7 @@ func simulated_flow(game: Node, label: String) -> void:
 	game._update_installer_opened = false
 	game._update_refresh()
 	await frames()
+	check(not choose(game,"install_update") and not choose(game,"discard_update"),label+" pending installer hides unsafe actions")
 	game._update_action("discard_update")
 	check(FileAccess.file_exists(path), label + " pending installer cannot discard")
 	check(not game.pages.update_installer_active, label + " pending does not offer closed action")
@@ -61,6 +73,7 @@ func simulated_flow(game: Node, label: String) -> void:
 	check(game._update_handoff, label + " focus return does not clear pending handoff")
 	game._update_installer_outcome("permission_required", "Synthetic permission required")
 	await frames()
+	check(game.folio.rows.any(func(b: Button) -> bool: return b.get_meta("id")=="source_settings"),label+" explicit Android settings option")
 	check(not game._update_handoff and not game.pages.update_installer_active, label + " denied permission releases pending guard")
 	check(choose(game,"install_update"), label + " permission denial permits retry")
 	await frames()
@@ -138,7 +151,7 @@ func _run() -> void:
 	game._action("options")
 	await frames()
 	check(game.stack == ["root:settings"], "title opens settings")
-	check(choose(game,"page:updates"), "title settings has Updates row")
+	check(choose(game,"page:updates"), "title settings has Update tab")
 	await frames()
 	check(game.stack.back() == "root:updates", "updates page opens from title")
 	await retained_flow(game,old_title,"title restart")
@@ -146,9 +159,9 @@ func _run() -> void:
 	await frames()
 	check(game.pages.update_status.contains("No official release source"), "desktop reports unconfigured source honestly")
 	await simulated_flow(game,"title")
-	game.folio.get_node("Back").pressed.emit() if game.folio.has_node("Back") else game._back()
+	game.folio.book.back.pressed.emit()
 	await frames()
-	check(game.stack.back() == "root:settings", "Back returns to title settings")
+	check(game.stack.is_empty() and game.s == null, "Back returns to title")
 	var checker := Checker.new()
 	root.add_child(checker)
 	await frames()
@@ -165,7 +178,7 @@ func _run() -> void:
 	check(choose(game,"page:settings"), "pause has Settings row")
 	await frames()
 	var old_in_game := make_retained()
-	check(choose(game,"page:updates"), "in-game settings has Updates row")
+	check(choose(game,"page:updates"), "in-game settings has Update tab")
 	await frames()
 	await retained_flow(game,old_in_game,"in-game")
 	check(choose(game,"check_update"), "in-game check button exists")
@@ -174,7 +187,7 @@ func _run() -> void:
 	await simulated_flow(game,"in-game")
 	game._back()
 	await frames()
-	check(game.stack.back() == "root:settings" and game.s.pos == original, "Back preserves active journey")
+	check(game.stack == ["root:pause"] and game.s.pos == original, "Back returns to pause and preserves active journey")
 	game.music.shutdown()
 	game.queue_free()
 	await create_timer(0.3,true,false,true).timeout

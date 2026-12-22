@@ -22,12 +22,21 @@ func _run() -> void:
 	app._open("root:settings")
 	await process_frame
 	await process_frame
+	var audio := app.folio.book.find_child("Audio",true,false) as Button
+	check(audio != null, "Audio tab available")
+	if audio:
+		audio.pressed.emit()
+		await process_frame
+		await process_frame
 	var sliders := app.folio.find_children("*","HSlider",true,false)
 	check(sliders.size() == 4,"four accessible audio sliders")
 	if sliders.size() == 4:
 		var slider: HSlider = sliders[0]
 		check(slider.min_value == 0 and slider.max_value == 100,"slider bounds")
-		var row: Button = slider.get_parent().get_parent().get_parent().get_parent().get_parent() as Button
+		var row: Button
+		for item: Button in app.folio.rows:
+			if item.has_meta("slider") and item.get_meta("slider")==slider:
+				row = item
 		check(row != null and row.accessibility_description.contains("left and right"),"accessible volume instructions")
 		if row:
 			row.grab_focus()

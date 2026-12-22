@@ -82,12 +82,56 @@ func occupied(slot: int) -> bool:
 			return true
 	return false
 
+func _modified(slot: int) -> int:
+	var latest := 0
+	for copy: int in 2:
+		var path := _path(slot, copy)
+		if FileAccess.file_exists(path):
+			latest = maxi(latest, FileAccess.get_modified_time(path))
+	return latest
+
+# Select a main record without touching its timestamp or keeping live state on
+# the title screen. Ties can occur when older saves were copied together.
+func continue_preview(preferred: int = 0) -> Dictionary:
+	var selected := preferred if preferred > 0 and occupied(preferred) else 0
+	if selected == 0:
+		var latest := -1
+		for slot: int in range(1, SLOT_COUNT + 1):
+			if not occupied(slot):
+				continue
+			var modified := _modified(slot)
+			if modified > latest:
+				latest = modified
+				selected = slot
+			elif modified == latest:
+				selected = 0
+		if latest < 0:
+			return {}
+	if selected > 0:
+		var state := read_slot(selected)
+		if state:
+			return {"slot":selected, "location":_area(state, true), "digest":_verified[selected]}
+	# Do not silently load a different journey if the newest one is damaged.
+	return {"slot":0, "location":"Choose a record"}
+
+func resume_preview(preview: Dictionary) -> State:
+	var slot := int(preview.get("slot", 0))
+	var state := read_slot(slot)
+	if state != null and _verified[slot] != preview.get("digest"):
+		error = "The checkpoint changed. Choose a record to continue."
+		return null
+	return state
+
 func summary(slot: int) -> String:
 	if not occupied(slot):
 		return "Empty" if error.is_empty() else error
 	var state := read_slot(slot)
 	if state == null:
 		return error
+	var path := "Ch. %d" % state.chapter if state.ending.is_empty() else state.ending.capitalize()
+	return "%sDay %d · %s · %s" % ["Recovered · " if warning else "", state.day, path, _area(state, false)]
+
+static func _area(state: State, full: bool) -> String:
 	var area: String = state.place.capitalize() if not state.place.is_empty() else [
 		"Haven", "Rotwood", "Ashlands", "Drowned Depths", "Bone Wastes", "Void", "EDILAS"
 	][state.region]
@@ -96,11 +140,14 @@ func summary(slot: int) -> String:
 			area = Atlas.DUNGEONS[int(state.place.trim_prefix("dungeon"))]
 		elif state.place == "strata":
 			area = World.strata_name(state.floor_no)
+		if full:
+			return area.trim_prefix("The ") + " · Floor %d" % state.floor_no
 		area += " · F%d" % state.floor_no
 	elif state.mode == "arena":
 		area = str(Patterns.FOES[state.place][0])
-	var path := "Ch. %d" % state.chapter if state.ending.is_empty() else state.ending.capitalize()
-	return "%sDay %d · %s · %s" % ["Recovered · " if warning else "", state.day, path, area]
+	elif state.mode == "room":
+		area = "Haven · " + str({"home":"Farmhouse", "tavern":"Rusty Tankard", "shop":"Martha’s shop"}.get(state.place,area))
+	return area
 
 func read_slot(slot: int) -> State:
 	if not _begin(slot):

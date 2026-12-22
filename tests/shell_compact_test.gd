@@ -26,7 +26,7 @@ func _run() -> void:
 	if game.hud.has_method("_layout_compact_title"):
 		game.hud._layout_compact_title(Rect2(0,0,1280,960),4.0)
 		await process_frame
-		check(game.hud._menu.get_child_count() == 5,"all title entries including Transfer records")
+		check(game.hud._menu.get_child_count() == 5,"all title entries including Records")
 		for button: Button in game.hud._menu.get_children():
 			check(button.custom_minimum_size.y >= 192,"title target at least 48px")
 			check(button.get_theme_font_size("font_size") >= 44,"title text at least 11px")

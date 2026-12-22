@@ -7,6 +7,9 @@ const WIND: Texture2D = preload("res://title/wind.png")
 const ART_SIZE := Vector2(896, 512)
 const DESIGN_SIZE := Vector2(640, 360)
 const BLEED := (ART_SIZE - DESIGN_SIZE) * 0.5
+# Keep the authored coordinates of the moving details. A wider crop reveals
+# enough forest for the title and leaves the scarf clear of the menu.
+const FRAME_SIZE := DESIGN_SIZE * (ART_SIZE.x / (1.28 * DESIGN_SIZE.x))
 const ECLIPSE := Vector2(483, 84)
 const EMBER := Color("#ffb959")
 const CREAM := Color("#fff0b7")
@@ -15,14 +18,16 @@ const MILL := Rect2(511, 180, 64, 64)
 const SCARF := Rect2(254, 184, 96, 54)
 const CELL_SIZE := Vector2(160, 64)
 const CELS: int = 24
+const PANORAMA_FPS := 30
+const MILL_FPS := 10
+const SCARF_FPS := 15
 
 var reduced: bool = false:
 	set(value):
 		if value == reduced:
 			return
 		reduced = value
-		set_process(not reduced)
-		queue_redraw()
+		_sync_motion()
 
 var _elapsed: float = 0.0
 var _last_frame: int = -1
@@ -41,14 +46,20 @@ func _ready() -> void:
 	gradient.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, 0.4), Color(1, 1, 1, 0)])
 	_glow.gradient = gradient
 	get_viewport().size_changed.connect(queue_redraw)
-	set_process(not reduced)
+	visibility_changed.connect(_sync_motion)
+	_sync_motion()
+
+
+func _sync_motion() -> void:
+	set_process(is_visible_in_tree() and not reduced)
+	queue_redraw()
 
 
 func _process(delta: float) -> void:
-	if not is_visible_in_tree():
+	if reduced or not is_visible_in_tree():
 		return
 	_elapsed += minf(delta, 0.1)
-	var frame: int = floori(_elapsed * 24.0)
+	var frame: int = floori(_elapsed * PANORAMA_FPS)
 	if frame != _last_frame:
 		_last_frame = frame
 		queue_redraw()
@@ -58,7 +69,7 @@ static func fit(viewport_size: Vector2) -> Transform2D:
 	# Keep the full composition when possible. Reveal additional painted forest and
 	# sky on expanded displays before cropping into the cinematic safe area.
 	var cover: float = maxf((viewport_size.x + 2.0) / ART_SIZE.x, (viewport_size.y + 2.0) / ART_SIZE.y)
-	var zoom: float = maxf(cover, minf(viewport_size.x / DESIGN_SIZE.x, viewport_size.y / DESIGN_SIZE.y))
+	var zoom: float = maxf(cover, minf(viewport_size.x / FRAME_SIZE.x, viewport_size.y / FRAME_SIZE.y))
 	var origin: Vector2 = ((viewport_size - DESIGN_SIZE * zoom) * 0.5).round()
 	return Transform2D(0, Vector2.ONE * zoom, 0, origin)
 
@@ -69,18 +80,23 @@ func _draw() -> void:
 	if reduced:
 		return
 	var t: float = _elapsed
-	_draw_cel(MILL, Vector2.ZERO, floori(t * 9.0))
-	_draw_cel(SCARF, Vector2(64, 0), floori(t * 12.0))
+	draw_texture_rect_region(WIND, MILL, wind_region(MILL))
+	draw_texture_rect_region(WIND, SCARF, wind_region(SCARF))
 	_sky(t)
 	_sparks(t)
 	for i in MOTH_HOMES.size():
 		_moth(MOTH_HOMES[i], t + i * 4.19)
 
 
-func _draw_cel(target: Rect2, atlas_offset: Vector2, frame: int) -> void:
-	var idx: int = frame % CELS
+func wind_region(target: Rect2) -> Rect2:
+	# One cel holds both paintings. Advance the heavier sails once every
+	# three panorama frames and the cloth every two, avoiding uneven steps.
+	var speed := MILL_FPS if target == MILL else SCARF_FPS
+	var idx := 0 if reduced else floori(_elapsed * speed) % CELS
 	var origin := Vector2(idx % 4, floorf(idx / 4.0)) * CELL_SIZE
-	draw_texture_rect_region(WIND, target, Rect2(origin + atlas_offset, target.size))
+	if target == SCARF:
+		origin.x += MILL.size.x
+	return Rect2(origin, target.size)
 
 
 func _light(center: Vector2, radius: float, tint: Color, strength: float) -> void:

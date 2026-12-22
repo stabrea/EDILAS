@@ -75,6 +75,10 @@ func _run() -> void:
 	_check(focused != null and focused.text.strip_edges() == "Settings", "keyboard reaches Settings on title")
 	await _key(KEY_ENTER)
 	if _check(app.stack == ["root:settings"] and app.music.active, "keyboard opens Settings and enables audio"):
+		await _key(KEY_UP)
+		await _key(KEY_RIGHT)
+		await _key(KEY_ENTER)
+		_check(app.folio._settings_group=="Audio","keyboard selects the Audio tab")
 		for bus: String in ["music","effects","ambient"]:
 			var before: float = app.controls.get(bus)
 			await _adjust(bus,KEY_LEFT)

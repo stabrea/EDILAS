@@ -1,5 +1,5 @@
 extends RefCounted
-## Android installer handoff. Actual permitted-device behavior is not yet verified.
+## Android installer handoff. Permission and installation stay with Android.
 ## Never infer installation success from an Activity launch.
 signal outcome(state: String, message: String)
 const APK_PREFIX := "user://updates/stage-"
@@ -49,6 +49,42 @@ func open_installer(path: String, expected_code: int) -> Dictionary:
 
 func _emit_outcome(state: String, message: String) -> void:
 	outcome.emit(state,message)
+
+# Only called from a separate, explicit tap after a denied install request.
+# Opening this system page never grants permission or starts an installation.
+func show_source_settings() -> bool:
+	if OS.get_name() != "Android" or not Engine.has_singleton("AndroidRuntime") or not Engine.has_singleton("JavaClassWrapper"):
+		return false
+	var runtime: Object = Engine.get_singleton("AndroidRuntime")
+	var java: Object = Engine.get_singleton("JavaClassWrapper")
+	var activity: Variant = runtime.getActivity()
+	if activity == null or java == null:
+		return false
+	var task: Variant = runtime.createRunnableFromGodotCallable(_settings_on_ui.bind(activity,java))
+	if task == null:
+		return false
+	activity.runOnUiThread(task)
+	return java.get_exception() == null
+
+func _settings_on_ui(activity: Variant, java: Object) -> void:
+	var fallback := "Open Install unknown apps in Android settings and choose EDILAS."
+	var intents: Variant = java.wrap("android.content.Intent")
+	var uris: Variant = java.wrap("android.net.Uri")
+	if java.get_exception() != null or intents == null or uris == null:
+		call_deferred("_emit_outcome","permission_required",fallback)
+		return
+	var intent: Variant = intents.Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES")
+	var uri: Variant = uris.parse("package:"+str(activity.getPackageName()))
+	if java.get_exception() != null or intent == null or uri == null:
+		call_deferred("_emit_outcome","permission_required",fallback)
+		return
+	intent.setData(uri)
+	if java.get_exception() != null:
+		call_deferred("_emit_outcome","permission_required",fallback)
+		return
+	activity.startActivity(intent)
+	if java.get_exception() != null:
+		call_deferred("_emit_outcome","permission_required",fallback)
 
 func _install_on_ui(activity: Variant, java: Object, absolute_path: String, expected_code: int) -> void:
 	var version: Variant = java.wrap("android.os.Build$VERSION")

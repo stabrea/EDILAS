@@ -3,6 +3,10 @@ extends Control
 const Vignette = preload("res://story/vignette.gd")
 const Touch = preload("res://ui/touch.gd")
 const CategoryBar = preload("res://ui/category_bar.gd")
+const SettingsPanel = preload("res://ui/settings_panel.gd")
+const SETTINGS_ROUTES := ["root:settings","root:keys","root:keys_keyboard","root:updates"]
+var _settings_group := "Display"
+const TITLE_SHEETS := ["root:load","root:new","root:credits"]
 var reduced := false
 var touch_mode := false
 var gamepad_mode := false
@@ -84,6 +88,8 @@ static func button(label: String, pixels: int, minimal: bool = false) -> Button:
 	return b
 
 func _hint(reading: bool) -> String:
+	if _last in SETTINGS_ROUTES or _last in TITLE_SHEETS:
+		return ""
 	if touch_mode:
 		return "Swipe to read  •  Tap a choice  •  Back to return  •  Paused" if reading else "Tap a choice  •  Swipe to scroll  •  Back to return  •  Paused"
 	if gamepad_mode:
@@ -115,6 +121,12 @@ func setup(art: RefCounted, faces: RefCounted) -> void:
 func _resize() -> void:
 	if not is_instance_valid(book):
 		return
+	if book is SettingsPanel:
+		book.place(_settings_bounds())
+		return
+	if _last in TITLE_SHEETS:
+		_place_title_sheet()
+		return
 	var width := minf(size.x-64, 800.0 + 260.0 * (font_scale-1.0))
 	var pad := 32.0 if font_scale > 1.1 else 54.0
 	if _last == "eco:fish" or _source_data.get("bank_view",false) or _source_data.get("beside_world",false):
@@ -128,6 +140,18 @@ func _resize() -> void:
 		return
 	book.position = Vector2(floorf((size.x-width)/2.0), pad)
 	book.size = Vector2(width, size.y - pad*2.0)
+
+func _place_title_sheet() -> void:
+	if not is_instance_valid(book) or not book.is_inside_tree() or _last not in TITLE_SHEETS:
+		return
+	var safe := _settings_bounds()
+	var gap := minf(56.0,safe.size.x*0.047)
+	var width := minf(466.0*font_scale,safe.size.x-gap*2.0)
+	var height := safe.size.y*0.90
+	if is_instance_valid(content) and content.is_inside_tree():
+		height = minf(height,book.get_combined_minimum_size().y+content.get_combined_minimum_size().y+6.0)
+	book.position = (safe.position+Vector2(gap,(safe.size.y-height)*0.5)).round()
+	book.size = Vector2(width,height).floor()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED:
@@ -184,6 +208,10 @@ func _effective_scale(requested: float, pixel_ratio: float) -> float:
 
 func open_panel(route: String, data: Dictionary, factor: float, receipt: String = "", focus: String = "") -> void:
 	var same := _last == route and visible
+	if data.get("settings",false):
+		var group := str(data.get("section","Display"))
+		same = same and _settings_group == group
+		_settings_group = group
 	if not same:
 		_category_filter = "All"
 		_category_focus = false
@@ -198,11 +226,15 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	font_scale = _effective_scale(factor,_compact_pixel_ratio)
 	_clear()
 	show()
+	var sheet := route in TITLE_SHEETS
 	var shade := ColorRect.new()
-	shade.color = Color("#020c1218") if route == "eco:fish" or data.get("bank_view",false) or data.get("beside_world",false) else Color("#020c128c")
+	shade.color = Color("#020c1218") if sheet or route == "eco:fish" or data.get("bank_view",false) or data.get("beside_world",false) or (data.get("settings",false) and not data.get("in_game",false)) else Color("#020c128c")
 	add_child(shade)
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	book = framed(self,Color("#0c2029ed"))
+	if route in SETTINGS_ROUTES and data.get("settings",false):
+		_open_settings(data,receipt,chosen,old_scroll,same)
+		return
+	book = framed(self,SettingsPanel.INK if sheet else Color("#0c2029ed"))
 	_resize()
 	var margin := MarginContainer.new()
 	for edge: String in ["left","right","top","bottom"]:
@@ -215,7 +247,7 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	header.add_theme_constant_override("separation",14)
 	column.add_child(header)
 	var symbol: Texture2D = _art.get_icon({"craft":"craft","combat":"gear","social":"town","mark":"mark","story":"journal","root":"mark","eco":"map"}.get(route.get_slice(":",0),"quest"))
-	if symbol:
+	if symbol and not sheet:
 		header.add_child(_texture(symbol,44))
 	var title_pts := maxi(roundi(29*minf(1.35,font_scale)),roundi(11.0*_compact_pixel_ratio))
 	var title := ink(str(data.get("title","")),title_pts,GOLD,true)
@@ -227,6 +259,11 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	header.add_child(title)
 	var back_pts := maxi(roundi(16*minf(font_scale,1.6)),roundi(11.0*_compact_pixel_ratio))
 	var back := button("  Back   ×  ",back_pts,true)
+	if sheet:
+		back.text = "Back"
+		back.add_theme_stylebox_override("normal",StyleBoxEmpty.new())
+		back.add_theme_color_override("font_color",GOLD)
+		back.custom_minimum_size = Vector2(68,48)
 	if compact:
 		back.custom_minimum_size.y = 48.0*_compact_pixel_ratio
 	back.name = "Back"
@@ -317,12 +354,16 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 			current = b
 	if current == null and rows.size() > 0:
 		current = rows[0]
-	_line(column,Color("#485249"))
+	if not sheet:
+		_line(column,Color("#485249"))
 	footer = _wrap("",15,SAGE)
 	footer.max_lines_visible = 3
 	column.add_child(footer)
 	_default_hint = _hint(false)
 	message(receipt)
+	if sheet:
+		content.minimum_size_changed.connect(_place_title_sheet)
+		_place_title_sheet.call_deferred()
 	if current == null:
 		current = back
 	var first_neighbor: Control = back
@@ -345,6 +386,65 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 		back.focus_neighbor_bottom = back.get_path_to(first_neighbor if categories else rows.front())
 		back.focus_neighbor_top = back.get_path_to(rows.back())
 	_setup_focus.call_deferred(_serial,current,old_scroll,same or not chosen.is_empty())
+
+func _settings_bounds() -> Rect2:
+	return Touch.safe_bounds(size) if OS.has_feature("mobile") else Rect2(Vector2.ZERO,size)
+
+func _open_settings(data: Dictionary, receipt: String, chosen: String, old_scroll: int, same: bool) -> void:
+	var panel := SettingsPanel.new()
+	book = panel
+	add_child(panel)
+	var side := 48.0 * maxf(1.0,_compact_pixel_ratio)
+	if OS.has_feature("mobile"):
+		side = maxf(side,48.0 * size.x/maxf(DisplayServer.window_get_size().x,1.0))
+	panel.build(data,_settings_group,font_scale,side,_settings_bounds())
+	panel.chosen.connect(_settings_choose)
+	panel.volume.connect(_settings_volume)
+	panel.back_requested.connect(_back)
+	panel.change_tab.connect(_change_settings_group)
+	scroll = panel.scroll
+	content = panel.content
+	footer = panel.note
+	_default_hint = ""
+	message(receipt)
+	rows.assign(panel.rows)
+	var selected_row: Button = panel.active_tab
+	for b: Button in rows:
+		var id: String = b.get_meta("id")
+		b.focus_entered.connect(_focused.bind(id))
+		if not b.disabled and (id == chosen or selected_row == panel.active_tab):
+			selected_row = b
+	_setup_focus.call_deferred(_serial,selected_row,old_scroll,same)
+
+func _settings_choose(id: String) -> void:
+	_focus_id = id.get_slice(":",0) if id.get_slice(":",0) in ["font","difficulty","dungeon_view"] else id
+	_choose(id)
+
+func capture_key(action: String) -> void:
+	for b: Button in rows:
+		if b.get_meta("id","") == "bind:"+action and b.has_meta("keycap"):
+			var cap := b.get_meta("keycap") as Label
+			cap.text = "…"
+			cap.add_theme_color_override("font_color",INK)
+			cap.add_theme_stylebox_override("normal",SettingsPanel._style(GOLD))
+			b.grab_focus()
+			scroll.ensure_control_visible(b)
+			break
+	message("Press a key for %s. Back cancels." % action.capitalize())
+
+func _settings_volume(bus: String, value: float) -> void:
+	# Dragging changes the live mix without rebuilding the controls. Keep
+	# the next section switch or window resize in sync with the same level.
+	for entry: Dictionary in _source_data.rows:
+		if entry.id=="sound:"+bus:
+			entry.value = roundi(value*100)
+			break
+	volume_changed.emit(bus,value)
+
+func _change_settings_group(group: String) -> void:
+	_focus_id = ""
+	scroll.scroll_vertical = 0
+	_choose("settings_tab:"+group)
 
 func _category_selected(value: String) -> void:
 	_category_filter = value
@@ -376,6 +476,10 @@ func _setup_focus(token: int, b: Button, offset: int, reuse: bool) -> void:
 
 func _row(entry: Dictionary, index: int) -> Button:
 	var b := button("",18)
+	var sheet := _last in TITLE_SHEETS
+	if sheet:
+		b.add_theme_stylebox_override("normal",box(Color("#142b35"),Color("#2a4047"),1))
+		b.add_theme_stylebox_override("focus",box(Color.TRANSPARENT,GOLD,1))
 	# Allow touch drags on rows to reach the containing ScrollContainer.
 	b.mouse_filter = Control.MOUSE_FILTER_PASS
 	var id: String = entry.id
@@ -397,7 +501,7 @@ func _row(entry: Dictionary, index: int) -> Button:
 	line.mouse_filter = MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation",12)
 	padding.add_child(line)
-	if index < 9:
+	if index < 9 and not sheet:
 		var hint := ink("%02d" % (index+1),15,GOLD)
 		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		line.add_child(hint)
@@ -464,6 +568,8 @@ func _choose(id: String) -> void:
 func message(value: String) -> void:
 	if is_instance_valid(footer):
 		footer.text = value if value else _default_hint
+		if book is SettingsPanel or _last in TITLE_SHEETS:
+			footer.visible = not value.is_empty()
 
 func close() -> void:
 	hide()
@@ -472,6 +578,12 @@ func close() -> void:
 func shortcut(event: InputEvent) -> bool:
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
 		var current := get_viewport().gui_get_focus_owner() as Button
+		if current and current.has_meta("option_count"):
+			var direction := -1 if event.is_action_pressed("ui_left") else 1
+			var index := int(current.get_meta("option_index"))+direction
+			if index >= 0 and index < int(current.get_meta("option_count")):
+				_settings_choose(str(current.get_meta("id"))+":"+str(index))
+			return true
 		if current and current.has_meta("slider"):
 			var bar := current.get_meta("slider") as HSlider
 			if is_instance_valid(bar):
@@ -497,7 +609,7 @@ func shortcut(event: InputEvent) -> bool:
 		return true
 	if event is InputEventKey and event.pressed:
 		var n: int = event.keycode - KEY_1
-		if n >= 0 and n < mini(9,rows.size()):
+		if n >= 0 and n < mini(9,rows.size()) and not book is SettingsPanel:
 			if not event.echo:
 				var b := rows[n]
 				var id: String = b.get_meta("id")

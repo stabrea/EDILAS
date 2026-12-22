@@ -29,10 +29,25 @@ func run() -> void:
  node._busy = true
  node._size = 5
  node._digest = "hello".sha256_text()
+ check(node.find_verified(5,node._digest).is_empty(),"busy download cannot be reused")
+ node._received = 2
+ check(node.progress_percent() == 40,"measured download progress")
+ node._received = 5
+ check(node.progress_percent() == 99,"completion reserved for verified result")
  node._finished(HTTPRequest.RESULT_SUCCESS,200,PackedStringArray(),PackedByteArray())
  check(result.get("state") == "ready" and result.get("path") == path,"matching bytes retained")
  check(FileAccess.file_exists(path),"ready file persists")
+ check(node.progress_percent() == 0,"idle download has no stale progress")
+ var retry := Download.new()
+ root.add_child(retry)
+ check(retry.find_verified(5,node._digest) == path,"fresh updater reuses a verified staged file")
+ check(retry.find_verified(6,node._digest).is_empty(),"incomplete file refused")
+ check(retry.find_verified(5,node._digest.left(63)).is_empty(),"truncated digest refused")
+ check(retry.find_verified(5,"wrong".sha256_text()).is_empty(),"same-size mismatch refused")
+ check(FileAccess.get_sha256(path) == node._digest,"retry preserves original bytes")
  DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+ check(retry.find_verified(5,node._digest).is_empty(),"missing stage refused")
+ retry.queue_free()
  file = FileAccess.open(path,FileAccess.WRITE)
  file.store_buffer("wrong".to_utf8_buffer()); file.close()
  node._stage = path

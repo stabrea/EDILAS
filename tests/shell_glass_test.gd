@@ -22,7 +22,8 @@ func _run() -> void:
 	root.add_child(shell)
 	shell.show_title(true,1.0)
 	for child: Button in shell._menu.get_children():
-		check(child.icon != null,"title button has visual affordance " + child.text)
+		check(child.accessibility_name == child.text and not child.text.is_empty(),"labeled title action " + child.text)
+	check(shell._menu.primary.featured and shell._menu.primary.location != "","resume has a framed destination")
 	shell.queue_free()
 	await process_frame
 	print("Shell glass %d checks, %d failures" % [count,failures])

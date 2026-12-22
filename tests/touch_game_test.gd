@@ -78,7 +78,7 @@ func _run() -> void:
 	g._open("root:settings")
 	await frames()
 	var settings_ids: Array = g.folio.rows.map(func(b: Button) -> String: return b.get_meta("id"))
-	check(settings_ids.has("font") and settings_ids.has("page:keys"),"mobile settings choices available")
+	check(settings_ids.has("font") and not settings_ids.has("page:keys") and g.folio.book.find_child("Controls",true,false) != null,"mobile settings use a dedicated Controls tab")
 	g._root("font")
 	await frames()
 	check(is_equal_approx(g.controls.text_scale,2.0),"mobile font setting cycles")

@@ -15,7 +15,7 @@ const GUIDANCE := [
 const LINKS := {
 	"inventory":"go:craft:bag", "gear":"go:combat:gear", "craft":"go:craft:recipes", "build":"go:craft:build",
 	"journal":"go:story:journal", "mark":"go:mark:sheet", "settlement":"go:social:town", "pause":"go:root:pause",
-	"continue":"go:root:load", "transfer":"go:root:transfer", "start":"go:root:new", "options":"go:root:settings", "credits":"go:root:credits"
+	"records":"go:root:load", "transfer":"go:root:transfer", "start":"go:root:new", "options":"go:root:settings", "credits":"go:root:credits"
 }
 var archive: Archive
 var controls: Controls
@@ -31,6 +31,91 @@ var update_downloading := false
 var update_retained: Array[String] = []
 var update_current_path := ""
 var update_installer_active := false
+var update_checking := false
+var update_pending := false
+var needs_install_permission := false
+
+func _updates_page(s: State) -> Dictionary:
+	var actions: Array[Dictionary] = []
+	if update_pending or update_checking:
+		var wait := _preview.row("update_busy","Opening installer…" if update_pending else "Checking…")
+		wait.busy = true
+		actions.append(wait)
+	elif update_downloading:
+		actions.append(_preview.row("cancel_update","Cancel download"))
+	elif update_installer_active:
+		actions.append(_preview.row("installer_closed","Installer closed","Choose this only after closing Android’s installer."))
+	elif update_downloaded:
+		if needs_install_permission:
+			actions.append(_preview.row("source_settings","Android install settings","Review “Allow from this source” for EDILAS, then return and tap Open installer."))
+		actions.append(_preview.row("install_update","Open installer","Review and confirm the update in Android."))
+		actions.append(_preview.row("discard_update","Discard download"))
+	else:
+		if update_available:
+			if mac_updates:
+				actions.append(_preview.row("mac_update","Update via GitHub","Download the Mac ZIP, quit and replace EDILAS.app."))
+			else:
+				actions.append(_preview.row("download_update","Update","Download now, then confirm in Android."))
+		actions.append(_preview.row("check_update","Check again" if update_available else "Check for updates"))
+	# A retained file must never become the default action while checking.
+	if not update_installer_active and not update_pending and not update_checking:
+		var previous := 0
+		for path: String in update_retained:
+			if path != update_current_path:
+				previous += 1
+				var label := "Discard previous download"
+				if update_retained.size() > 1 and update_current_path.is_empty():
+					label += " %d" % previous
+				actions.append(_preview.row("discard_old_update:"+path.get_file(),label,"Close the installer first. Your saves will stay intact."))
+	return {"title":"Update","section":"Update","settings":true,"in_game":s!=null,
+		"version":str(ProjectSettings.get_setting("application/config/version","")),
+		"body":update_status,"rows":actions,"downloading":update_downloading}
+
+func _choice(id: String, label: String, options: Array, value: int, detail: String = "") -> Dictionary:
+	return {"id":id,"label":label,"kind":"choice","options":options,"value":value,"detail":detail}
+
+func _toggle(id: String, label: String, value: bool, detail: String = "") -> Dictionary:
+	return {"id":id,"label":label,"kind":"toggle","value":value,"detail":detail}
+
+func _settings_page(s: State) -> Dictionary:
+	var sizes: Array[String] = []
+	for scale: float in SCALES:
+		sizes.append("%d%%" % roundi(scale*100))
+	var rows: Array = [
+		_choice("font","Text size",sizes,SCALES.find(controls.text_scale)),
+		_choice("dungeon_view","Dungeon view",Controls.DUNGEON_VIEWS,controls.dungeon_view,"Zoom in the mines. The map still shows the whole floor."),
+		_toggle("motion","Reduced motion",controls.reduced,"Still title art and fewer effects in play.")
+	]
+	if controls.touch or OS.has_feature("mobile"):
+		rows.append(_toggle("contrast","Touch contrast",controls.high_contrast,"Keep touch controls bright when idle."))
+	if s:
+		rows.append(_preview.row("tailor","Pilgrim appearance","Change cloak and fastener.","gear"))
+		if s.mode != "arena":
+			rows.append(_choice("difficulty","Difficulty",LEVELS,s.difficulty,GUIDANCE[s.difficulty]))
+		rows.append(_toggle("hints","Travel hints",s.flags.get("hints",true),"Show one-time reminders while exploring."))
+	rows.append(_toggle("assist","Timing assist",controls.assists,"Longer parries and safer dodges outside duels."))
+	for bus: String in ["master","music","effects","ambient"]:
+		rows.append({"id":"sound:"+bus,"label":bus.capitalize(),"detail":"","kind":"slider","value":roundi(controls.get(bus)*100)})
+	return {"title":"Settings","body":"","rows":rows,"settings":true,"in_game":s != null}
+
+func _control_page(s: State, keyboard: bool) -> Dictionary:
+	var device := "Keyboard & mouse"
+	if not keyboard:
+		if controls.touch:
+			device = "Touch"
+		elif controls.gamepad:
+			device = "Gamepad"
+	var rows: Array[Dictionary] = []
+	if device == "Keyboard & mouse":
+		for action: String in Controls.DEFAULTS:
+			if action != "pause":
+				rows.append({"id":"bind:"+action, "action":action, "label":Controls.HELP.get(action,action.capitalize()),
+					"key":OS.get_keycode_string(controls.keys[action])})
+		rows.append({"id":"reset_keys","label":"Restore default keys"})
+	else:
+		rows.append({"id":"page:keys_keyboard","label":"Keyboard bindings"})
+	return {"title":"Controls","device":device,"body":device,"rows":rows,"settings":true,
+		"section":"Controls","in_game":s!=null,"compact_touch":controls.compact_touch,"bindings":controls.names()}
 
 func make(s: State, page: String) -> Dictionary:
 	var rows: Array = []
@@ -39,15 +124,15 @@ func make(s: State, page: String) -> Dictionary:
 	var r := _preview
 	match page:
 		"new","load","branch":
-			title = "Choose a record" if page == "load" else "A new pilgrimage"
+			title = "Records" if page == "load" else "A new pilgrimage"
 			branch = page == "branch"
 			if branch:
 				title = "A different dawn"
 				body = "Continue in a fresh world with your training. Leave your home, friendships, equipment and choices in this record. You can always return to it."
 			elif page == "new":
-				body = "Each world has a separate record. The game saves at doorways, completed battles and rest. Save from the pause menu anywhere."
+				body = "Choose an empty record. Your other journeys stay safe."
 			else:
-				body = "Resume from your most recent checkpoint in any occupied record."
+				body = "Choose a pilgrimage to resume."
 			var empty := 0
 			for n: int in range(1,Archive.SLOT_COUNT+1):
 				if archive.occupied(n):
@@ -56,7 +141,11 @@ func make(s: State, page: String) -> Dictionary:
 				elif page != "load" and empty < 3:
 					rows.append(r.row("slot:%d" % n,"Record %02d" % n,"Empty","book"))
 					empty += 1
-			if rows.is_empty():
+			if page == "load":
+				if rows.is_empty():
+					body = "No local records yet."
+				rows.append(r.row("page:transfer","Transfer records","Import or export a save file.","return"))
+			elif rows.is_empty():
 				body += "\nNo available records."
 				rows.append(r.row("back","Return"))
 		"transfer":
@@ -136,60 +225,11 @@ func make(s: State, page: String) -> Dictionary:
 			body = "Hold %s to strike. Tap %s just before a hit to parry, or roll with %s. Companions wait outside duels.\n\nBring food from the Rusty Tankard. Cook a fish at the campfire or plant a garden south of the farmhouse. Water it and sleep before harvesting." % [k.attack,k.guard,k.dodge]
 			rows = [r.row("back","Close notes")]
 		"settings":
-			title = "Settings"
-			if s: rows.append(r.row("tailor","Pilgrim appearance","Change this record’s cloak and fastener.","gear"))
-			if s and s.mode != "arena":
-				rows.append(r.row("difficulty","Difficulty    ·    " + LEVELS[s.difficulty],GUIDANCE[s.difficulty]))
-			rows.append(r.row("font","Text size    ·    %d%%" % roundi(controls.text_scale*100),"Cycle through 100%, 125%, 150% and 200%."))
-			rows.append(r.row("dungeon_view","Dungeon view    ·    "+Controls.DUNGEON_VIEWS[controls.dungeon_view],"Choose Wide, Trail or Close. The map always shows the floor.","map"))
-			rows.append(r.row("motion","Reduced effects    ·    " + ("On" if controls.reduced else "Off")))
-			rows.append(r.row("contrast","High contrast controls    ·    " + ("On" if controls.high_contrast else "Off"),"Increase touch control contrast."))
-			rows.append(r.row("assist","Field timing assist    ·    " + ("On" if controls.assists else "Off"),"Double the parry window and add 0.1 seconds of dodge protection outside duels."))
-			rows.append(r.row("page:keys","Controls and key bindings","","key"))
-			rows.append(r.row("page:updates","Update available" if update_available else "Update game","Check GitHub for new releases.","save"))
-			if s:
-				rows.append(r.row("hints","Travel hints    ·    " + ("On" if s.flags.get("hints",true) else "Off"),"Show one-time reminders while exploring."))
-			for b: String in ["master","music","effects","ambient"]:
-				rows.append({"id":"sound:"+b,"label":b.capitalize(),"detail":"","kind":"slider","value":roundi(controls.get(b)*100)})
+			return _settings_page(s)
 		"updates":
-			title = "Update game"
-			body = update_status
-			rows = []
-			if not update_downloading and not update_downloaded:
-				rows.append(r.row("check_update","Check for updates","Look for a newer release.","save"))
-			if update_available and not update_downloading and not update_downloaded:
-				if mac_updates:
-					rows.append(r.row("mac_update","Update","Open GitHub. Download the Mac ZIP, then quit and replace EDILAS.app.","save"))
-				else:
-					rows.append(r.row("download_update","Update","Download the release, save your journey and open Android's confirmation screen.","save"))
-			if update_downloading:
-				rows.append(r.row("cancel_update","Cancel download","Remove the partial update file."))
-			if update_installer_active:
-				rows.append(r.row("installer_closed","Android installer is closed","Only choose this after closing the Android installer."))
-			if update_downloaded:
-				rows.append(r.row("install_update","Open Android installer","Save your journey and review the update in Android."))
-				rows.append(r.row("discard_update","Discard downloaded update","Remove this update file from private app storage."))
-			for path: String in update_retained:
-				if path != update_current_path:
-					rows.append(r.row("discard_old_update:" + path.get_file(),"Discard previous download","Only after closing Android's installer. This removes the downloaded APK, not your saves."))
-			rows.append(r.row("back","Return"))
+			return _updates_page(s)
 		"keys", "keys_keyboard":
-			title = "Controls"
-			var touch_help := "Touch    •    Use the arrows on the left to move. The buttons on the right strike, guard, roll, use nearby objects and open Pause. Tap a menu choice and swipe to scroll."
-			var pad_help := "Gamepad    •    Left stick moves, A interacts, X attacks, Y hits hard, B rolls, LB guards and RB cycles targets. D-pad down opens the pack and up opens the journal. View opens the map. Start, then Your life here, opens the other tools. Push up to jump in duels. Gamepad bindings are fixed."
-			var key_help := "Keyboard    •    Choose an action below to change its key. Duplicates swap keys. Escape goes back. Mouse click strikes or interacts with a nearby target. Right button guards."
-			if page == "keys_keyboard" or (not controls.touch and not controls.gamepad):
-				body = key_help
-				rows = [r.row("reset_keys","Restore default keyboard keys")]
-				for a: String in controls.keys:
-					if a != "pause":
-						rows.append(r.row("bind:"+a,"Keyboard  ·  %s     ·     %s" % [Controls.HELP.get(a,a.capitalize()),OS.get_keycode_string(controls.keys[a])]))
-			elif controls.touch:
-				body = touch_help
-				rows = [r.row("page:keys_keyboard","Keyboard bindings","For an attached keyboard.","key")]
-			else:
-				body = pad_help
-				rows = [r.row("page:keys_keyboard","Keyboard bindings","For an attached keyboard.","key")]
+			return _control_page(s,page=="keys_keyboard")
 		"rest":
 			title = "Time by the fire"
 			body = "Sleep until seven. Recover health and stamina, clear exposure and let your plots grow overnight. Sleeping saves your record."

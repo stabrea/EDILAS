@@ -1,6 +1,7 @@
 extends Control
 ## Title controls and non-blocking HUD. Field coordinates never enter Control layout.
 const F = preload("res://ui/folio.gd")
+const TitleMenu = preload("res://title/menu.gd")
 const Touch = preload("res://ui/touch.gd")
 const State = preload("res://core/state.gd")
 const MIST := Color("#0a1c23ec")
@@ -10,7 +11,7 @@ const TOOLS := ["inventory","gear","craft","build","map","journal","mark","pause
 const GLYPHS := ["bag","gear","craft","build","map","journal","mark","settings"]
 signal action(id: String)
 signal notice_requested(text: String)
-var _menu: GridContainer
+var _menu: TitleMenu
 var _tools: HBoxContainer
 var _tool_scroll: ScrollContainer
 var _tool_prev: Button
@@ -31,7 +32,6 @@ var _mobile := false
 var _compact := false
 var _compact_safe := Rect2()
 var _compact_scale := 1.0
-var _compact_title := false
 var _theme_scale := 1.0
 var _goal := Vector2.ZERO
 var _heading := ""
@@ -69,10 +69,8 @@ func setup(icons: RefCounted) -> void:
 	add_child(_held)
 	_held.hide()
 	_frame_style = glass_style(Color("#10272fed"),Color("#9b8864"))
-	_menu = GridContainer.new()
-	_menu.columns = 1
-	_menu.add_theme_constant_override("v_separation",9)
-	_menu.add_theme_constant_override("h_separation",9)
+	_menu = TitleMenu.new()
+	_menu.selected.connect(_press)
 	add_child(_menu)
 	_tool_scroll = ScrollContainer.new()
 	_tool_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
@@ -131,20 +129,15 @@ func _label(color: Color) -> Label:
 	return label
 
 func _layout() -> void:
-	_layout_in(Touch.safe_bounds(size) if _mobile else Rect2(Vector2.ZERO,size))
+	_layout_in(Touch.safe_bounds(size) if _mobile or OS.has_feature("mobile") else Rect2(Vector2.ZERO,size))
 
 func _layout_in(safe: Rect2) -> void:
 	var window := Vector2(DisplayServer.window_get_size())
-	if _title and Touch.compact_window():
-		_layout_compact_title(safe,size.x / maxf(window.x,1.0))
+	if _title:
+		var ratio := size.x / maxf(window.x,1.0) if window.x > 0 else 1.0
+		_menu.arrange(safe,ratio)
+		queue_redraw()
 		return
-	if _compact_title:
-		for button: Button in _menu.get_children():
-			button.custom_minimum_size = Vector2(0,43)
-			button.add_theme_font_size_override("font_size",roundi(21*minf(_theme_scale,1.43)))
-	_compact_title = false
-	_menu.columns = 1
-	_menu.add_theme_constant_override("v_separation",9)
 	if _mobile and not _title and Touch.compact_window():
 		var pixel_scale := size.x / maxf(window.x,1.0)
 		_layout_compact(safe,pixel_scale)
@@ -164,8 +157,6 @@ func _layout_in(safe: Rect2) -> void:
 	for label: Label in [_task,_text,_alert]:
 		label.add_theme_font_size_override("font_size",roundi(17*_theme_scale))
 	_prompt.add_theme_font_size_override("font_size",roundi(18*_theme_scale))
-	_menu.position = Vector2(roundf(size.x*0.081),roundf(size.y*0.48))
-	_menu.size = Vector2(roundf(clampf(size.x*0.27,336,440)),0)
 	var tool_side := Touch.toolbar_side(safe) if _mobile else 50.0
 	var tool_button_width := tool_side if _mobile else 70.0
 	for button: Button in _buttons:
@@ -201,18 +192,7 @@ func _layout_in(safe: Rect2) -> void:
 	queue_redraw()
 
 func _layout_compact_title(safe: Rect2, pixel_scale: float) -> void:
-	pixel_scale = minf(pixel_scale,minf(safe.size.x/200.0,safe.size.y/180.0))
-	_compact_title = true
-	_compact_scale = pixel_scale
-	_menu.columns = 2
-	_menu.add_theme_constant_override("v_separation",roundi(3.0*pixel_scale))
-	_menu.add_theme_constant_override("h_separation",roundi(3.0*pixel_scale))
-	_menu.position = safe.position + Vector2(8.0,56.0)*pixel_scale
-	_menu.size = Vector2(safe.size.x-16.0*pixel_scale,0)
-	for button: Button in _menu.get_children():
-		button.custom_minimum_size = Vector2(0,48.0*pixel_scale)
-		button.add_theme_font_size_override("font_size",roundi(11.0*pixel_scale))
-	queue_redraw()
+	_menu.arrange(safe,pixel_scale)
 
 func _layout_compact(safe: Rect2, pixel_scale: float) -> void:
 	pixel_scale = minf(pixel_scale,minf(safe.size.x/200.0,safe.size.y/100.0))
@@ -274,7 +254,7 @@ func _scroll_tools(direction: int) -> void:
 func _press(id: String) -> void:
 	action.emit(id)
 
-func show_title(resume: bool, factor: float) -> void:
+func show_title(resume: bool, factor: float, location: String = "") -> void:
 	_title = true
 	_held.hide()
 	_s = null
@@ -283,32 +263,17 @@ func show_title(resume: bool, factor: float) -> void:
 	_toast_left = 0
 	for control: Control in [_tool_scroll,_tool_prev,_tool_next,_task,_text,_alert,_prompt]:
 		control.hide()
+	for detail: Button in _notice_buttons:
+		detail.hide()
 	_menu.show()
-	for child in _menu.get_children():
-		_menu.remove_child(child)
-		child.queue_free()
-	var entries: Dictionary = {"start":"New pilgrimage","transfer":"Transfer records","options":"Settings","credits":"Credits"}
-	if resume:
-		entries = {"continue":"Continue","start":"New pilgrimage","transfer":"Transfer records","options":"Settings","credits":"Credits"}
-	var entry_icons := {"continue":"continue", "start":"new", "transfer":"return", "options":"settings", "credits":"book"}
-	for id: String in entries:
-		var b := F.button("  " + entries[id],roundi(21*minf(factor,1.43)),true)
-		b.icon = _icons.get_icon(entry_icons[id])
-		b.add_theme_constant_override("icon_max_width",26)
-		b.add_theme_color_override("font_color",F.PEARL)
-		b.add_theme_stylebox_override("normal",glass_style(Color("#10272de8"),Color("#a58d60"),13))
-		b.add_theme_stylebox_override("hover",glass_style(Color("#36585af5"),F.GOLD,13))
-		b.pressed.connect(_press.bind(id))
-		if id == "options":
-			_title_settings = b
-		_menu.add_child(b)
+	_menu.populate(resume,location,factor)
+	_title_settings = _menu.settings
 	focus_title.call_deferred()
 	_layout()
 
 func set_update_available(available: bool) -> void:
 	if is_instance_valid(_title_settings):
-		_title_settings.text = "Settings\nUpdate available" if available else "  Settings"
-		_title_settings.tooltip_text = "A game update is available in Settings." if available else ""
+		_menu.update_notice(available)
 
 func focus_title() -> void:
 	if visible and _title and _menu.get_child_count():
@@ -403,16 +368,6 @@ func _frame(rect: Rect2) -> void:
 
 func _draw() -> void:
 	if _title:
-		if _compact_title:
-			var origin := _menu.position
-			_phrase(origin - Vector2(0,20)*_compact_scale,"EDILAS",Color("#ffde9e"),roundi(30*_compact_scale),HORIZONTAL_ALIGNMENT_LEFT,-1,true)
-			return
-		var x := _menu.position.x
-		var y := _menu.position.y
-		var w := _menu.size.x
-		var font_size := roundi(w*0.276)
-		_phrase(Vector2(x,y-92),"EDILAS",Color("#ffde9e"),font_size,HORIZONTAL_ALIGNMENT_LEFT,-1,true)
-		draw_line(Vector2(x+3,y-72),Vector2(x+w-4,y-72),Color("#c29c5e"),1)
 		return
 	if not _s:
 		return

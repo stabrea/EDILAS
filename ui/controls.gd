@@ -76,7 +76,7 @@ func load_config(mobile: bool = false) -> void:
 			keys[action] = int(config.get_value("keys",action,DEFAULTS[action]))
 	bind()
 
-func save_config() -> bool:
+func save_config(refresh_bindings: bool = true) -> bool:
 	var config := ConfigFile.new()
 	config.set_value("view","scale",text_scale)
 	config.set_value("view","dungeon_view",dungeon_view)
@@ -87,7 +87,8 @@ func save_config() -> bool:
 		config.set_value("audio",bus,get(bus))
 	for action: String in keys:
 		config.set_value("keys",action,keys[action])
-	bind()
+	if refresh_bindings:
+		bind()
 	return config.save(path) == OK
 
 func change(action: String, code: int) -> void:

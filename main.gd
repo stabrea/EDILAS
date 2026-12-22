@@ -29,6 +29,8 @@ var session := Session.new()
 var s: State
 var archive := Archive.new()
 var _home_archive: Archive
+var _last_main_slot := 0
+var _continue_preview: Dictionary = {}
 var _transfer_dialog: FileDialog
 var _web_transfer := WebTransfer.new()
 var _update_checker := UpdateChecker.new()
@@ -73,6 +75,7 @@ var _write_problem := ""
 var _arena_note: Label
 var _note_seconds := 0.0
 var _rebind := ""
+var _options_group := "Display"
 var _keys: Dictionary
 var _ignore_pointer := false
 var _quitting := false
@@ -93,7 +96,7 @@ func _ready() -> void:
 	add_child(_update_checker)
 	pages.mac_updates = _mac_updates_enabled()
 	if pages.mac_updates:
-		pages.update_status = "Installed version " + _mac_version() + ". Check GitHub for updates."
+		pages.update_status = "Check GitHub for a newer version."
 	_update_checker.completed.connect(_update_checked)
 	add_child(_update_download)
 	_update_download.finished.connect(_update_downloaded)
@@ -172,10 +175,16 @@ func _touch_interaction_started() -> void:
 		_apply()
 
 func _volume_changed(bus: String, value: float) -> void:
-	if bus not in ["master","music","effects","ambient"] or stack.is_empty() or stack.back() != "root:settings":
+	if bus not in ["master","music","effects","ambient"] or stack.is_empty() or stack.back() != "root:settings" or not is_finite(value):
 		return
-	controls.set(bus,clampf(value,0.0,1.0))
-	_settings()
+	var level := clampf(value,0.0,1.0)
+	if is_equal_approx(controls.get(bus),level):
+		return
+	controls.set(bus,level)
+	# A drag must not rebind input, rebuild the HUD or steal slider focus.
+	music.mix(controls.master,controls.music,controls.effects,controls.ambient)
+	if not controls.save_config(false):
+		folio.message("Volume applies until exit. Local storage was unavailable.")
 
 func _apply() -> void:
 	music.mix(controls.master,controls.music,controls.effects,controls.ambient)
@@ -214,16 +223,14 @@ func _title() -> void:
 	backdrop.show()
 	backdrop.set_process(not controls.reduced)
 	hud.show()
-	var found := false
-	for n: int in range(1,Archive.SLOT_COUNT + 1):
-		if archive.occupied(n):
-			found = true
-			break
-	hud.show_title(found,controls.text_scale)
+	_continue_preview = archive.continue_preview(_last_main_slot)
+	hud.show_title(not _continue_preview.is_empty(),controls.text_scale,str(_continue_preview.get("location","")))
 	hud.set_update_available(pages.update_available)
 
 func _activate() -> void:
 	s = session.s
+	if archive == _home_archive:
+		_last_main_slot = s.slot
 	_last_save = s.elapsed
 	_last_cell = Vector2i.MAX
 	_last_location = ""
@@ -287,6 +294,8 @@ func _resume(clear_story: bool = true) -> void:
 		_target()
 
 func _open(route: String, replace: bool = false) -> void:
+	if route == "root:settings" and not replace and not stack.has(route):
+		_options_group = "Display"
 	if route != "root:transfer":
 		_cancel_web_transfer()
 	if replace and not stack.is_empty():
@@ -320,11 +329,17 @@ func _show() -> void:
 	var data: Dictionary
 	if group == "root":
 		if page == "updates":
+			pages.update_checking = _update_checker.checking()
+			pages.update_pending = _update_handoff and not _update_installer_opened
 			if not pages.mac_updates:
 				pages.update_retained = _update_download.retained_paths()
 			pages.update_current_path = _update_path
 			pages.update_installer_active = _update_installer_opened
 		data = pages.make(s,page)
+		if page == "settings":
+			data.section = _options_group
+		if data.get("settings",false):
+			data.update_available = pages.update_available
 	elif group == "notice":
 		data = {"title":"Message","body":_notice_message,"rows":[]}
 	else:
@@ -351,6 +366,8 @@ func _show() -> void:
 func _back() -> void:
 	_cancel_web_transfer()
 	music.cue("ui")
+	if not stack.is_empty() and stack.back() == "root:updates":
+		_install_after_download = false
 	if _rebind:
 		_rebind = ""
 		_show()
@@ -375,8 +392,31 @@ func _dispatch(code: String, replace: bool = false) -> void:
 	elif not stack.is_empty():
 		_show()
 
+func _settings_tab(section: String) -> void:
+	# The tab strip is a single navigation level. Leaving the optional hardware
+	# keyboard page must also remove its parent before changing sections.
+	if section not in Folio.SettingsPanel.GROUPS or stack.is_empty() or stack.back() not in Folio.SETTINGS_ROUTES:
+		return
+	_rebind = ""
+	if stack.back() == "root:keys_keyboard" and stack.size() > 1 and stack[-2] == "root:keys":
+		stack.pop_back()
+	var route := "root:settings"
+	match section:
+		"Controls": route = "root:keys"
+		"Update": route = "root:updates"
+		_: _options_group = section
+	if route != "root:updates":
+		_install_after_download = false
+	_open(route,true)
+
 func _select(id: String) -> void:
-	if stack.is_empty() or _rebind:
+	if stack.is_empty():
+		return
+	if id.begins_with("settings_tab:"):
+		music.cue("ui")
+		_settings_tab(id.trim_prefix("settings_tab:"))
+		return
+	if _rebind:
 		return
 	music.cue("ui")
 	var route: String = stack.back()
@@ -620,6 +660,7 @@ func _update_downloaded(result: Dictionary) -> void:
 
 func _update_installer_outcome(state: String, message: String) -> void:
 	pages.update_status = message
+	pages.needs_install_permission = state == "permission_required"
 	_update_handoff = state == "installer_opened"
 	_update_installer_opened = state == "installer_opened"
 	_update_refresh()
@@ -633,7 +674,23 @@ func _update_action(action: String) -> void:
 			if source is not Dictionary:
 				pages.update_status = "Release source configuration is invalid."
 			else:
-				var result: Dictionary = _update_download.begin(str(source.get("owner", "")),str(source.get("repo", "")),int(_update_candidate.get("version",0)),str(_update_candidate.get("asset_url", "")),int(_update_candidate.get("asset_size",0)),str(_update_candidate.get("sha256", "")),str(_update_candidate.get("tag", "")))
+				# Android can close the game while the user reviews a permission.
+				# Reuse only an exact match for the newly checked release.
+				var owner := str(source.get("owner",""))
+				var repo := str(source.get("repo",""))
+				var version := int(_update_candidate.get("version",0))
+				var url := str(_update_candidate.get("asset_url",""))
+				var bytes := int(_update_candidate.get("asset_size",0))
+				var digest := str(_update_candidate.get("sha256",""))
+				var tag := str(_update_candidate.get("tag",""))
+				if UpdateDownload.valid_request(owner,repo,version,url,bytes,digest,tag):
+					var existing := _update_download.find_verified(bytes,digest)
+					if existing != "":
+						_download_version = version
+						_install_after_download = true
+						_update_downloaded({"state":"ready","path":existing,"message":"Verified the saved download."})
+						return
+				var result: Dictionary = _update_download.begin(owner,repo,version,url,bytes,digest,tag)
 				pages.update_status = str(result.get("message", "Update download failed."))
 				pages.update_downloading = result.get("state", "") == "downloading"
 				if pages.update_downloading:
@@ -647,6 +704,7 @@ func _update_action(action: String) -> void:
 		"install_update":
 			if _update_path.is_empty() or _update_handoff:
 				return
+			pages.needs_install_permission = false
 			if OS.has_feature("android") and s and not save(false):
 				pages.update_status = "Could not save your journey. Retry after resolving the save error."
 				_update_refresh()
@@ -657,16 +715,50 @@ func _update_action(action: String) -> void:
 		"discard_update":
 			if _update_download.discard_retained(_update_path,_update_handoff):
 				_update_path = ""
+				pages.needs_install_permission = false
 				pages.update_downloaded = false
 				pages.update_status = "Downloaded update discarded."
 			else:
 				pages.update_status = "Cannot discard while an installer is using the file."
 	_update_refresh()
 
+func _load_main_record(slot: int, direct: bool = false) -> void:
+	var loaded := archive.resume_preview(_continue_preview) if direct else archive.read_slot(slot)
+	if not loaded:
+		_receipt = archive.error
+		_open("root:load")
+		return
+	session.restore(loaded)
+	_activate()
+	hud.toast(archive.warning)
+	if s.flags.has("resume_story") and s.mode != "arena":
+		var saved_page := session.story.resume_page(s,str(s.flags.resume_story))
+		if saved_page != "":
+			_open("story:" + saved_page)
+
+# A pressed row advances one step. A segment picks its exact value.
+func _choice_index(id: String, current: int, count: int) -> int:
+	if not id.contains(":"):
+		return (current + 1) % count
+	var choice := id.get_slice(":",1)
+	if id.count(":") != 1 or not choice.is_valid_int() or str(int(choice)) != choice:
+		return current
+	var index := int(choice)
+	return index if index >= 0 and index < count else current
+
 func _root(id: String) -> void:
 	var kind := id.get_slice(":",0)
 	var value := id.get_slice(":",1)
 	match kind:
+		"source_settings":
+			if not pages.needs_install_permission or _update_path.is_empty() or _update_handoff or stack.is_empty() or stack.back() != "root:updates":
+				return
+			if _update_installer.show_source_settings():
+				pages.update_status = "Return here and tap Open installer when ready."
+			else:
+				pages.update_status = "Open Install unknown apps in Android settings and choose EDILAS."
+			_update_refresh()
+			return
 		"download_update", "cancel_update", "install_update", "discard_update":
 			_update_action(kind)
 			return
@@ -773,17 +865,8 @@ func _root(id: String) -> void:
 			_open("story:intro")
 			return
 		"load":
-			var loaded := archive.read_slot(int(value))
-			if loaded:
-				session.restore(loaded)
-				_activate()
-				hud.toast(archive.warning)
-				if s.flags.has("resume_story") and s.mode != "arena":
-					var saved_page := session.story.resume_page(s,str(s.flags.resume_story))
-					if saved_page != "":
-						_open("story:" + saved_page)
-				return
-			_receipt = archive.error
+			_load_main_record(int(value))
+			return
 		"reroll": pages.world_seed = randi_range(1,2147483646)
 		"tailor":
 			pages.draft_style = pages.new_style if stack.back()=="root:journey" else Pages.Cloak.safe(s.flags.get("pilgrim_style",0))
@@ -825,20 +908,39 @@ func _root(id: String) -> void:
 					_title()
 			return
 		"difficulty":
-			s.difficulty = (s.difficulty+1)%3
+			if s == null or s.mode == "arena":
+				return
+			var level := _choice_index(id,s.difficulty,Pages.LEVELS.size())
+			if level == s.difficulty:
+				return
+			s.difficulty = level
 		"bind":
+			if not controls.keys.has(value) or value == "pause":
+				return
 			_rebind = value
-			folio.message("Press a keyboard key for %s. Back or Escape cancels." % value)
+			folio.capture_key(value)
 			return
 		"reset_keys": controls.keys = Controls.DEFAULTS.duplicate()
-		"font": controls.text_scale = Pages.SCALES[(Pages.SCALES.find(controls.text_scale)+1)%4]
-		"dungeon_view": controls.dungeon_view = (controls.dungeon_view+1)%Controls.DUNGEON_VIEWS.size()
+		"font":
+			var previous := Pages.SCALES.find(controls.text_scale)
+			var index := _choice_index(id,previous,Pages.SCALES.size())
+			if index == previous:
+				return
+			controls.text_scale = Pages.SCALES[index]
+		"dungeon_view":
+			var index := _choice_index(id,controls.dungeon_view,Controls.DUNGEON_VIEWS.size())
+			if index == controls.dungeon_view:
+				return
+			controls.dungeon_view = index
 		"motion": controls.reduced = not controls.reduced
 		"contrast": controls.high_contrast = not controls.high_contrast
-		"hints": s.flags.hints = not s.flags.get("hints",true)
+		"hints":
+			if not s:
+				return
+			s.flags.hints = not s.flags.get("hints",true)
 		"assist": controls.assists = not controls.assists
-		"sound": controls.set(value,float((roundi(controls.get(value)*10)+1)%11)/10.0)
-	if kind in ["font","dungeon_view","motion","contrast","sound","reset_keys","assist"]:
+		"sound": return # Sliders supply their own continuous values.
+	if kind in ["font","dungeon_view","motion","contrast","reset_keys","assist"]:
 		_settings()
 	_show()
 
@@ -922,7 +1024,15 @@ func _action(id: String) -> void:
 	if not stack.is_empty() or atlas.visible:
 		return
 	if s == null:
-		if id in Pages.LINKS:
+		if id == "continue" or id in Pages.LINKS:
+			music.cue("ui")
+		if id == "continue":
+			var slot := int(_continue_preview.get("slot",0))
+			if slot > 0:
+				_load_main_record(slot,true)
+			else:
+				_open("root:load")
+		elif id in Pages.LINKS:
 			_dispatch(Pages.LINKS[id])
 		return
 	if build:
@@ -962,18 +1072,31 @@ func _input(event: InputEvent) -> void:
 				controls.gamepad = pad_input
 				controls.touch = touch_input
 				_apply()
+				if not stack.is_empty() and stack.back() == "root:keys" and _rebind.is_empty():
+					# A new input device changes the visible controls in place.
+					_show()
 	if atlas.visible:
 		if event.is_action_pressed("ed_map"):
 			_resume()
 			get_viewport().set_input_as_handled()
 		return
-	if _rebind and event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode not in [KEY_ESCAPE,KEY_NONE,KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN,KEY_META,KEY_SHIFT,KEY_CTRL,KEY_ALT]:
-			controls.change(_rebind,event.keycode)
-			_settings()
-		_rebind = ""
-		_show()
+	if _rebind and event is InputEventKey and event.pressed:
 		get_viewport().set_input_as_handled()
+		if event.echo:
+			return
+		if event.keycode == KEY_ESCAPE:
+			_back()
+			return
+		if event.keycode in [KEY_NONE,KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN,KEY_META,KEY_SHIFT,KEY_CTRL,KEY_ALT] or event.is_command_or_control_pressed():
+			folio.message("Choose a different key. Back cancels.")
+			return
+		var previous: String = str(controls.keys.find_key(event.keycode)) if controls.keys.values().has(event.keycode) else ""
+		if previous and previous != _rebind:
+			_receipt = "Swapped %s and %s." % [_rebind.capitalize(),previous.capitalize()]
+		controls.change(_rebind,event.keycode)
+		_rebind = ""
+		_settings()
+		_show()
 		return
 	if folio.visible:
 		if folio.shortcut(event):
@@ -1060,6 +1183,10 @@ func _physics_process(dt: float) -> void:
 func _process(dt: float) -> void:
 	if _quitting:
 		return
+	if pages.update_downloading and not stack.is_empty() and stack.back() == "root:updates" and is_instance_valid(folio.content):
+		var progress := folio.content.get_node_or_null("DownloadProgress") as ProgressBar
+		if progress:
+			progress.value = _update_download.progress_percent()
 	var compact_input := controls.touch and Touch.compact_window()
 	if controls.compact_touch != compact_input:
 		_apply()

@@ -23,9 +23,14 @@ static func valid_request(owner: String, repo: String, version: int, url: String
    return false
   tag = "android-v%d" % version
  var expected := "https://github.com/%s/%s/releases/download/%s/EDILAS.apk" % [owner,repo,tag]
+ return url == expected and _valid_digest(digest)
+
+static func _valid_digest(digest: String) -> bool:
+ if digest.length() != 64:
+  return false
  var pattern := RegEx.new()
  pattern.compile("^[0-9a-f]{64}$")
- return url == expected and pattern.search(digest) != null
+ return pattern.search(digest) != null
 
 static func allowed_redirect(url: String) -> bool:
  var pattern := RegEx.new()
@@ -56,6 +61,32 @@ func _process(_delta: float) -> void:
 
 func busy() -> bool:
  return _busy
+
+func progress_percent() -> int:
+ # Integrity verification still has to pass after the last byte arrives.
+ if not _busy or _size <= 0:
+  return 0
+ return clampi(floori(100.0 * _received / _size),0,99)
+
+func find_verified(size: int, digest: String) -> String:
+ # A retry can reuse a previous process's staging file only after matching
+ # the exact bytes against the current, validated release metadata.
+ if _busy or size < 1 or size > Release.MAX_APK or not _valid_digest(digest):
+  return ""
+ var directory := DirAccess.open("user://updates")
+ if directory == null:
+  return ""
+ for path: String in retained_paths():
+  if not Installer.allowed_path(path) or directory.is_link(path.get_file()):
+   continue
+  var file := FileAccess.open(path,FileAccess.READ)
+  if file == null:
+   continue
+  var length := file.get_length()
+  file.close()
+  if length == size and FileAccess.get_sha256(path) == digest:
+   return path
+ return ""
 
 static func owned_file(name: String) -> bool:
  var pattern := RegEx.new()

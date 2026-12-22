@@ -29,6 +29,11 @@ SEEDS = (1927,-154,7744,3301,4050)
 CASES.append("updater/test_android_installer_mock")
 CASES.append("tests/updater_launch_test")
 CASES.append("tests/mac_updates_test")
+CASES.append("tests/title_resume_test")
+CASES.append("tests/title_menu_test")
+CASES.append("tests/settings_panel_test")
+CASES.append("tests/settings_logic_test")
+CASES.append("tests/control_bindings_test")
 CASES.append("tests/haven_readability_test")
 
 def ignore(directory, names):

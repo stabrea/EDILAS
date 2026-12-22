@@ -131,7 +131,6 @@ func journey() -> void:
 		return
 	expect(app.archive.occupied(2) and not app.archive.occupied(1) and not app.archive.occupied(3),"slot isolation")
 	await tap(KEY_ENTER)
-	await pick("load:2")
 	if not expect(app.s!=null and app.s.place=="tavern" and app.s.social.inn.table!=0 and app.s.social.inn.waiting.size()==1 and app.s.social.inn.waiting[0].patron==0, "resume two orders"):
 		return
 	await use("bar")

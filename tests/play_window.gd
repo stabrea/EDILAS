@@ -145,7 +145,7 @@ func _journey() -> void:
 	_check(restored and restored.pos==place and restored.blocks==g.s.blocks,"readback position and construction")
 	await _click_id("page:settings")
 	for n in 3:
-		await _click_id("font")
+		await tap(KEY_RIGHT)
 	_check(g.controls.text_scale==2.0,"double text")
 	await snap("text-200")
 	await tap(KEY_ESCAPE)
@@ -153,7 +153,6 @@ func _journey() -> void:
 	await _click_id("save_quit")
 	if _check(g.s==null and g.hud._title,"back at title"):
 		await tap(KEY_ENTER)
-		await _click_id("load:2")
 		_check(g.s and g.s.pos==place and g.s.blocks==restored.blocks and not g.paused(),"Continue at held position")
 	if g.s:
 		await snap("resumed")

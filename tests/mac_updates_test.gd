@@ -72,6 +72,12 @@ func validate() -> void:
 	check(Release.inspect_release("stabrea","EDILAS",13,encoded(release)).state=="error","malformed APK code")
 
 func choose(game: Game,id: String) -> bool:
+	if id=="page:updates":
+		var tab := game.folio.book.find_child("Update",true,false) as Button
+		if tab:
+			tab.pressed.emit()
+			return game.stack.back()=="root:updates"
+		return false
 	for button: Button in game.folio.rows:
 		if button.get_meta("id","")==id:
 			button.pressed.emit()
@@ -96,11 +102,17 @@ func run() -> void:
 	check(probe.urls.is_empty(),"Mac startup is offline")
 	check(probe.check_mac("other","EDILAS","0.1.9").state=="error" and probe.urls.is_empty(),"foreign repo rejected")
 	game._action("options")
+	check(not game.folio.rows.any(func(b: Button) -> bool: return b.get_meta("id","")=="page:updates"),"no extra update row")
 	check(choose(game,"page:updates"),"title Settings")
+	var version := game.folio.book.find_child("InstalledVersion",true,false) as Label
+	check(version != null and version.text.contains(ProjectSettings.get_setting("application/config/version")),"installed version")
+	check(game.folio.rows.size()==1 and game.folio.rows[0].get_meta("id","")=="check_update","single check action")
 	check(probe.urls.is_empty(),"no request until Check")
 	check(choose(game,"check_update"),"manual check")
+	check(game.folio.rows[0].disabled,"no duplicate check while busy")
 	check(probe.urls==["https://api.github.com/repos/stabrea/EDILAS/releases/latest"],"official release endpoint")
 	probe._finished(HTTPRequest.RESULT_SUCCESS,200,PackedStringArray(),encoded(metadata("v0.1.10")))
+	check(game.folio.rows[0].get_meta("id","")=="mac_update","new release is first action")
 	check(game.links.is_empty() and game.pages.update_available,"no automatic browser handoff")
 	game.open_result=FAILED
 	check(choose(game,"mac_update") and game.pages.update_status.contains("Could not open"),"browser failure")
@@ -115,6 +127,8 @@ func run() -> void:
 	check(choose(game,"check_update") and not game.pages.update_available,"clear previous suggestion")
 	probe._finished(HTTPRequest.RESULT_TIMEOUT,0,PackedStringArray(),PackedByteArray())
 	check(not choose(game,"mac_update") and game.pages.update_status.contains("failed"),"offline failure clears stale link")
+	var status := game.folio.book.find_child("UpdateStatus",true,false) as Label
+	check(status != null and status.text==game.pages.update_status,"real failed status shown")
 	check(choose(game,"check_update"),"retry after timeout")
 	probe._finished(HTTPRequest.RESULT_SUCCESS,200,PackedStringArray(),encoded(metadata("v0.1.9")))
 	check(not choose(game,"mac_update") and game.pages.update_status.contains("No newer"),"current build")
