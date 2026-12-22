@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Build a signed Android APK in a new local directory from an isolated snapshot."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+PROJECT = Path(__file__).resolve().parent
+PACKAGE_ID = 'io.github.stabrea.edilas'
+
+
+def run(argv, log, env=None):
+    result = subprocess.run([str(a) for a in argv], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env=env)
+    # Never persist a signing secret even if a tool unexpectedly echoes it.
+    output = result.stdout
+    if env and env.get('GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD'):
+        output = output.replace(env['GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD'], '<REDACTED>')
+    log.write_text(output)
+    if result.returncode:
+        raise SystemExit(f'Command failed with exit code {result.returncode}. See {log}')
+    if re.search(r'(?:SCRIPT ERROR|ERROR|Parse Error):', output):
+        raise SystemExit(f'Godot reported an error. See {log}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version-code', type=int, required=True,
+                        help='Positive Android version code. Increase on every update.')
+    parser.add_argument('--version-name', default='0.1.0-dev')
+    parser.add_argument('--tools', type=Path, required=True)
+    parser.add_argument('--keydir', type=Path, required=True)
+    parser.add_argument('--out', type=Path, default=PROJECT.parent / 'EDILAS-Local-Builds')
+    args = parser.parse_args()
+    if args.keydir.resolve() == PROJECT or PROJECT in args.keydir.resolve().parents:
+        parser.error('Keep signing files outside the project')
+    if not 1 <= args.version_code <= 2100000000:
+        parser.error('--version-code must be between 1 and 2100000000')
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', args.version_name):
+        parser.error('--version-name contains unsupported characters')
+    if args.out.resolve() == PROJECT or PROJECT in args.out.resolve().parents:
+        parser.error('--out must be outside the project')
+    engine = args.tools / 'Godot.app/Contents/MacOS/Godot'
+    template = args.tools / 'editor_data/export_templates/4.8.stable/android_release.apk'
+    build_tools = args.tools / 'android-sdk/build-tools/36.1.0'
+    keystore, passfile = args.keydir / 'edilas-release.p12', args.keydir / 'passphrase'
+    for path in (engine, template, build_tools / 'apksigner', build_tools / 'aapt', keystore, passfile):
+        if not path.is_file():
+            raise SystemExit(f'Required file missing: {path}')
+    engine_version = subprocess.check_output([str(engine), '--version'], text=True).strip()
+    if not engine_version.startswith('4.8.stable.'):
+        raise SystemExit('The Android export templates require Godot 4.8 stable')
+    args.out.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix='edilas-android-', dir=str(args.out.resolve())))
+    print(f'Local output {output}', flush=True)
+    env = os.environ.copy()
+    env.update(GODOT_ANDROID_KEYSTORE_RELEASE_PATH=str(keystore.resolve()),
+               GODOT_ANDROID_KEYSTORE_RELEASE_USER='edilas',
+               GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=passfile.read_text().strip())
+    helper = runpy.run_path(str(PROJECT / 'export-local'))
+    with tempfile.TemporaryDirectory(prefix='stage-', dir=str(output)) as tmp:
+        stage = Path(tmp) / 'project'
+        files = helper['snapshot'](PROJECT, stage, '')
+        (stage / 'updater').mkdir(exist_ok=True)
+        (stage / 'updater' / 'build.json').write_text(json.dumps({'android_version_code': args.version_code}) + '\n')
+        files['updater/build.json'] = hashlib.sha256((stage / 'updater' / 'build.json').read_bytes()).hexdigest()
+        (output / 'manifest.json').write_text(json.dumps({'engine': engine_version,
+            'version_code': args.version_code, 'version_name': args.version_name,
+            'package': PACKAGE_ID, 'sha256': files}, indent=2) + '\n')
+        with (stage / 'export_presets.cfg').open('a') as preset:
+            preset.write('''\n[preset.2]\nname="Android"\nplatform="Android"\nrunnable=true\nexport_filter="all_resources"\ninclude_filter="*.json,*.csv,fonts/*.txt"\nexclude_filter="tests/*,*/test*.gd,*/*_test.gd,audio/make_bank.gd,view/profile.gd,story/source/*,docs/*,evidence/*,tools/*,*.md,*.py"\nexport_path=""\nscript_export_mode=2\n\n[preset.2.options]\ncustom_template/release=''' + json.dumps(str(template.resolve())) + '''\ngradle_build/use_gradle_build=false\narchitectures/armeabi-v7a=true\narchitectures/arm64-v8a=true\narchitectures/x86_64=true\nversion/code=''' + str(args.version_code) + '\nversion/name=' + json.dumps(args.version_name) + '\npackage/unique_name=' + json.dumps(PACKAGE_ID) + '\npackage/name="EDILAS"\npermissions/internet=true\npermissions/custom_permissions=PackedStringArray("android.permission.REQUEST_INSTALL_PACKAGES")\n')
+            preset.write('package/signed=false\n')
+        run([engine, '--headless', '--path', stage, '--import'], output / 'import.log')
+        unsigned = Path(tmp) / 'unsigned.apk'
+        run([engine, '--headless', '--path', stage, '--export-release', 'Android',
+             unsigned], output / 'android.log')
+        manifest_tools = runpy.run_path(str(PROJECT / 'tools/android/provider_manifest.py'))
+        sdk = args.tools / 'android-sdk'
+        manifest_tools['correct_unsigned'](unsigned, sdk, build_tools, Path(tmp), PACKAGE_ID)
+        aligned = Path(tmp) / 'aligned.apk'
+        run([build_tools / 'zipalign', '-P', '16', '4', unsigned, aligned], output / 'alignment.log')
+        run([build_tools / 'apksigner', 'sign', '--ks', keystore, '--ks-key-alias', 'edilas',
+             '--ks-pass', 'env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD',
+             '--out', output / 'EDILAS.apk', aligned], output / 'sign.log', env)
+    apk = output / 'EDILAS.apk'
+    run([build_tools / 'apksigner', 'verify', '--verbose', '--print-certs', apk],
+        output / 'signature.txt')
+    run([build_tools / 'aapt', 'dump', 'badging', apk], output / 'android-manifest.txt')
+    final_manifest = manifest_tools['manifest'](apk, sdk)
+    manifest_tools['verify'](final_manifest, PACKAGE_ID)
+    ET.ElementTree(final_manifest).write(output / 'android-manifest.xml', encoding='utf-8')
+    run([build_tools / 'zipalign', '-c', '-P', '16', '4', apk], output / 'alignment-check.log')
+    manifest = (output / 'android-manifest.txt').read_text()
+    if f"name='{PACKAGE_ID}' versionCode='{args.version_code}'" not in manifest:
+        raise SystemExit('APK package or version does not match requested identity')
+    digest_state = hashlib.sha256()
+    with apk.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest_state.update(block)
+    digest = digest_state.hexdigest()
+    (output / 'SHA256SUMS').write_text(f'{digest}  EDILAS.apk\n')
+    print(f'Built and signature-verified {apk}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

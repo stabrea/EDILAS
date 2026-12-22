@@ -1,0 +1,28 @@
+; EDILAS, independent Godot edition
+config_version=5
+
+[application]
+config/name="EDILAS"
+config/version="1.0.0"
+config/icon="res://icons/emblem.png"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.5", "GL Compatibility")
+config/use_custom_user_dir=true
+config/custom_user_dir_name="EDILAS_Pilgrimage_G4_1218"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/vsync/vsync_mode=1
+
+[rendering]
+textures/vram_compression/import_etc2_astc=true
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/canvas_textures/default_texture_filter=0
+environment/defaults/default_clear_color=Color(0.034, 0.061, 0.085, 1)
+
+[debug]
+file_logging/enable_file_logging=false

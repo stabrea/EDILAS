@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Reimport an isolated EDILAS snapshot and create fresh local builds."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+PROJECT = Path(__file__).resolve().parent
+TEMPLATES = Path(os.getenv("GODOT_TEMPLATES", Path.home() / ".local/share/godot/export_templates/4.8.stable"))
+BINARY = PROJECT / "godot"
+
+
+def run(args, log):
+    result = subprocess.run([str(BINARY), "--headless", *args], cwd=log.parent,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log.write_text(result.stdout)
+    if result.returncode or re.search(r"(?:SCRIPT ERROR|ERROR|Parse Error):", result.stdout):
+        print(result.stdout[-2000:])
+        raise SystemExit(f"Godot import or export failed. See {log}")
+
+
+def skip_sources(directory, names):
+    excluded = shutil.ignore_patterns(
+        ".git", ".godot", ".DS_Store", "evidence", "docs", "plans", "tests", "__pycache__",
+        "test*.gd", "test*.gd.uid", "*_test.gd", "*_test.gd.uid", "make_bank.gd*", "profile.gd*", "plates.gd*", "source",
+        "godot", "export-local", "export_credentials.cfg")(directory, names)
+    for name in names:
+        entry = Path(directory) / name
+        if entry.is_symlink() or (entry.is_dir() and (entry / ".gdignore").exists()):
+            excluded.add(name)
+    return excluded
+
+
+def verify_pack(log, pack, stage):
+    entries = log.read_text()
+    if (stage / "fonts/Cinzel.ttf").is_file():
+        license_text = (stage / "fonts/Cinzel-OFL.txt").read_bytes()
+        if not license_text or license_text not in pack.read_bytes():
+            raise SystemExit(f"Missing Cinzel license in {pack}")
+    if re.search(r"Storing File: res://.*?/(test[^/]*|[^/]+_test|make_bank|profile|plates)\.gdc", entries):
+        raise SystemExit(f"Test or generator scripts entered the pack. See {log}")
+
+
+def snapshot(src, stage, qa_name):
+    shutil.copytree(src, stage, ignore=skip_sources)
+    cfg = stage / "project.godot"
+    if qa_name:
+        content, count = re.subn(r'^config/custom_user_dir_name=.*$',
+                                 f'config/custom_user_dir_name="{qa_name}"',
+                                 cfg.read_text(), flags=re.MULTILINE)
+        if count != 1 or "config/use_custom_user_dir=true" not in content:
+            raise SystemExit("Cannot isolate this QA build without a custom save directory")
+        cfg.write_text(content)
+    # Override only this snapshot when using standalone templates.
+    preset = stage / "export_presets.cfg"
+    sections = preset.read_text().split("[preset.1]")
+    if TEMPLATES.is_dir():
+        for i, template in enumerate(["web_nothreads_{mode}.zip", "macos.zip"]):
+            for mode in ("debug", "release"):
+                key = "custom_template/" + mode
+                candidate = TEMPLATES.resolve() / template.format(mode=mode)
+                if candidate.is_file():
+                    sections[i] = sections[i].replace(key + '=""', key + "=" + json.dumps(str(candidate)))
+        preset.write_text("[preset.1]".join(sections))
+    return {str(p.relative_to(stage)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(stage.rglob("*")) if p.is_file()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", choices=["web", "mac", "both"], default="both", nargs="?")
+    parser.add_argument("--qa", action="store_true", help="Use a unique save directory")
+    parser.add_argument("--out", type=Path, default=PROJECT.parent / "EDILAS-local-builds",
+                        help="Parent folder for a unique build directory outside the project")
+    args = parser.parse_args()
+    if args.out.resolve() == PROJECT or PROJECT in args.out.resolve().parents:
+        parser.error("--out must be outside the project")
+    args.out.mkdir(exist_ok=True, parents=True)
+    output = Path(tempfile.mkdtemp(prefix="edilas-qa-" if args.qa else "edilas-", dir=str(args.out.resolve())))
+    print("Local output", output, flush=True)
+    engine = subprocess.check_output([str(BINARY), "--version"], text=True).strip()
+    if not engine.startswith("4.8.stable."):
+        raise SystemExit(f"Expected Godot 4.8 stable to match the export templates. Found {engine}")
+    qa_name = output.name if args.qa else ""
+    save_name = qa_name
+    if not args.qa and args.target == "mac":
+        save_name = "edilas-qa-y3yvyyr9"
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        stage = Path(tmp) / "project"
+        files = snapshot(PROJECT, stage, save_name)
+        manifest = {"engine": engine, "target": args.target, "save_dir": save_name, "qa_save_dir": qa_name, "sha256": files}
+        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        run(["--path", str(stage), "--import"], output / "import.log")
+        if args.target in ("web", "both"):
+            web = output / "web"
+            web.mkdir()
+            run(["--path", str(stage), "--export-release", "Web", str(web / "index.html")], output / "web.log")
+            verify_pack(output / "web.log", web / "index.pck", stage)
+            for name in ("index.html", "index.js", "index.wasm", "index.pck"):
+                if not (web / name).stat().st_size:
+                    raise SystemExit("Empty Web file " + name)
+            print(web / "index.html")
+        if args.target in ("mac", "both"):
+            mac = output / "EDILAS.app"
+            run(["--path", str(stage), "--export-release", "macOS", str(mac)], output / "mac.log")
+            verify_pack(output / "mac.log", next((mac / "Contents/Resources").glob("*.pck")), stage)
+            if not any((mac / "Contents/MacOS").iterdir()):
+                raise SystemExit("Missing macOS executable")
+            if shutil.which("codesign"):
+                subprocess.run(["codesign", "--verify", "--deep", "--strict", str(mac)], check=True)
+            print(mac)
+    with (output / "SHA256SUMS").open("x") as sums:
+        for folder in (output / "web", output / "EDILAS.app"):
+            for file in sorted(folder.rglob("*")):
+                if file.is_file():
+                    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+                    print(digest, file.relative_to(output), sep="  ", file=sums)
+
+
+if __name__ == "__main__":
+    main()

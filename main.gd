@@ -1,0 +1,1174 @@
+extends Node
+## The composition root owns input, view visibility and save checkpoints.
+## The session owns all simulation. No scene switch ever constructs a new game.
+const Guide = preload("res://ui/guidance.gd")
+const PathGuidance = preload("res://journey/path_guidance.gd")
+const State = preload("res://core/state.gd")
+const Session = preload("res://core/session.gd")
+const Archive = preload("res://core/archive.gd")
+const Transfer = preload("res://sync/transfer.gd")
+const WebTransfer = preload("res://sync/web_transfer.gd")
+const UpdateChecker = preload("res://updater/checker.gd")
+const UpdateDownload = preload("res://updater/download.gd")
+const UpdateInstaller = preload("res://updater/android_installer.gd")
+const Controls = preload("res://ui/controls.gd")
+const Touch = preload("res://ui/touch.gd")
+const Pages = preload("res://ui/pages.gd")
+const Shell = preload("res://ui/shell.gd")
+const Folio = preload("res://ui/folio.gd")
+const Director = preload("res://audio/director.gd")
+const Panorama = preload("res://title/panorama.gd")
+const Field = preload("res://view/field.gd")
+const Actors = preload("res://actors/actors.gd")
+const Icons = preload("res://icons/icons.gd")
+const Atlas = preload("res://cartography/map.gd")
+const Terrain = preload("res://world/terrain.gd")
+
+var path_guidance := PathGuidance.new()
+var session := Session.new()
+var s: State
+var archive := Archive.new()
+var _home_archive: Archive
+var _transfer_dialog: FileDialog
+var _web_transfer := WebTransfer.new()
+var _update_checker := UpdateChecker.new()
+var _update_download := UpdateDownload.new()
+var _update_installer := UpdateInstaller.new()
+var _update_candidate: Dictionary = {}
+var _update_path := ""
+var _download_version := 0
+var _install_after_download := false
+var _update_handoff := false
+var _update_installer_opened := false
+var _transfer_mode := ""
+var _transfer_slot := 1
+var _transfer_source := ""
+var _notice_message := ""
+var controls := Controls.new()
+var touch := Touch.new()
+var touch_platform := OS.has_feature("mobile")
+var pages := Pages.new()
+var actors := Actors.new()
+var icons := Icons.new()
+var music := Director.new()
+var backdrop := Panorama.new()
+var field := Field.new()
+var stage := Node2D.new()
+var hud := Shell.new()
+var folio := Folio.new()
+var atlas := Atlas.new()
+var stack: Array[String] = []
+var target: Dictionary = {}
+var targets: Array[Dictionary] = []
+var build := ""
+var cursor := Vector2i.ZERO
+var preview := ""
+var _choice := 0
+var _last_cell := Vector2i.MAX
+var _last_location := ""
+var _toast_location := ""
+var _last_save := 0.0
+var _receipt := ""
+var _write_problem := ""
+var _arena_note: Label
+var _note_seconds := 0.0
+var _rebind := ""
+var _keys: Dictionary
+var _ignore_pointer := false
+var _quitting := false
+var _app_focused := true
+var testing := false
+
+func _ready() -> void:
+	get_tree().auto_accept_quit = false
+	if testing:
+		var group := "test_%s_%s" % [OS.get_process_id(), Time.get_ticks_usec()]
+		archive = Archive.new(group)
+		controls.path = "user://" + group + ".cfg"
+	controls.load_config(touch_platform)
+	controls.touch = touch_platform
+	_home_archive = archive
+	pages.archive = archive
+	pages.controls = controls
+	add_child(_update_checker)
+	pages.mac_updates = _mac_updates_enabled()
+	if pages.mac_updates:
+		pages.update_status = "Installed version " + _mac_version() + ". Check GitHub for updates."
+	_update_checker.completed.connect(_update_checked)
+	add_child(_update_download)
+	_update_download.finished.connect(_update_downloaded)
+	_update_installer.outcome.connect(_update_installer_outcome)
+	add_child(music)
+	add_child(backdrop)
+	add_child(field)
+	field.bind(session.world,actors,session.combat,session.craft,session.puzzle,session.cache_collected)
+	add_child(stage)
+	stage.draw.connect(_draw_arena)
+	var interface := CanvasLayer.new()
+	add_child(interface)
+	interface.add_child(hud)
+	hud.setup(icons)
+	hud.action.connect(_action)
+	hud.notice_requested.connect(_show_notice)
+	_arena_note = Folio.ink("",18,Folio.PEARL)
+	_arena_note.add_theme_stylebox_override("normal",Folio.box(Color("#071b24ed"),Folio.EDGE,1,9))
+	_arena_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_arena_note.position = Vector2(24,116)
+	_arena_note.size = Vector2(442,0)
+	_arena_note.hide()
+	interface.add_child(_arena_note)
+	interface.add_child(folio)
+	_transfer_dialog = FileDialog.new()
+	_transfer_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_transfer_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	_transfer_dialog.use_native_dialog = true
+	_transfer_dialog.dir_selected.connect(_transfer_selected)
+	_transfer_dialog.file_selected.connect(_transfer_file_selected)
+	_transfer_dialog.canceled.connect(_transfer_dialog_cancelled)
+	interface.add_child(_transfer_dialog)
+	_web_transfer.selected.connect(_web_transfer_selected)
+	_web_transfer.failed.connect(_web_transfer_failed)
+	_web_transfer.cancelled.connect(_web_transfer_cancelled)
+	folio.setup(icons,actors)
+	folio.selected.connect(_select)
+	folio.volume_changed.connect(_volume_changed)
+	folio.dismissed.connect(_back)
+	interface.add_child(atlas)
+	interface.add_child(touch)
+	touch.interaction_started.connect(_touch_interaction_started)
+	atlas.closed.connect(_resume)
+	atlas.pinned.connect(_pin)
+	atlas.travel.connect(_warp)
+	session.checkpoint.connect(_checkpoint)
+	session.berries_picked.connect(field.show_berries)
+	session.social.served.connect(field.show_service)
+	_apply()
+	_title()
+	if _android_updates_enabled():
+		_check_update.call_deferred()
+
+func _notification(what: int) -> void:
+	if not is_node_ready() or _quitting:
+		return
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if s and not save():
+			_open("root:pause")
+			return
+		_quitting = true
+		await music.shutdown()
+		get_tree().quit()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_app_focused = false
+		touch.set_active(false)
+		if s and not paused() and not testing:
+			_open("root:pause")
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_app_focused = true
+
+func _touch_interaction_started() -> void:
+	if not controls.touch or controls.gamepad:
+		controls.gamepad = false
+		controls.touch = true
+		_apply()
+
+func _volume_changed(bus: String, value: float) -> void:
+	if bus not in ["master","music","effects","ambient"] or stack.is_empty() or stack.back() != "root:settings":
+		return
+	controls.set(bus,clampf(value,0.0,1.0))
+	_settings()
+
+func _apply() -> void:
+	music.mix(controls.master,controls.music,controls.effects,controls.ambient)
+	if touch.has_method("set_high_contrast"):
+		touch.call("set_high_contrast",controls.high_contrast)
+	controls.compact_touch = controls.touch and Touch.compact_window()
+	folio.reduced = controls.reduced
+	folio.set_touch_mode(controls.touch and not controls.gamepad)
+	folio.set_gamepad_mode(controls.gamepad)
+	backdrop.reduced = controls.reduced
+	_keys = controls.names()
+	field.dungeon_zoom = 2.0 + controls.dungeon_view
+	session.arena.set_ui(controls.text_scale,_keys)
+	if s:
+		actors.pilgrim_style = Pages.Cloak.safe(s.flags.get("pilgrim_style",0))
+		s.flags.reduced = controls.reduced
+		s.flags.assist = controls.assists
+		hud.play(controls.text_scale,_keys,touch_platform)
+
+func _title() -> void:
+	_cancel_web_transfer()
+	if _home_archive:
+		archive = _home_archive
+		pages.archive = archive
+	stack.clear()
+	folio.close()
+	atlas.hide()
+	_arena_note.hide()
+	_note_seconds = 0.0
+	_write_problem = ""
+	s = null
+	session.s = null
+	build = ""
+	field.hide()
+	stage.hide()
+	backdrop.show()
+	backdrop.set_process(not controls.reduced)
+	hud.show()
+	var found := false
+	for n: int in range(1,Archive.SLOT_COUNT + 1):
+		if archive.occupied(n):
+			found = true
+			break
+	hud.show_title(found,controls.text_scale)
+	hud.set_update_available(pages.update_available)
+
+func _activate() -> void:
+	s = session.s
+	_last_save = s.elapsed
+	_last_cell = Vector2i.MAX
+	_last_location = ""
+	_toast_location = ""
+	backdrop.hide()
+	backdrop.set_process(false)
+	_apply()
+	_resume(false)
+	_target()
+	_render(0)
+
+func paused() -> bool:
+	return s == null or not stack.is_empty() or atlas.visible or build != ""
+
+func save(report: bool = true) -> bool:
+	if not s:
+		return false
+	s.hp = clampf(s.hp,0.0,s.max_hp)
+	s.stamina = clampf(s.stamina,0.0,s.max_stamina)
+	var ok := archive.write(s)
+	_write_problem = "" if ok else archive.error
+	var note := archive.error
+	if ok:
+		_last_save = s.elapsed
+		if report:
+			note = "Record %02d saved and checked. " % s.slot + archive.warning
+			music.cue("save")
+	if note:
+		if folio.visible:
+			_receipt = note
+			folio.message(note)
+		elif s.mode == "arena":
+			_note_seconds = 4.0
+			_arena_note.text = note
+			_arena_note.size.y = 0.0
+			_arena_note.show()
+		else:
+			hud.toast(note)
+	return ok
+
+func _checkpoint() -> void:
+	if s:
+		save(false)
+
+func _resume(clear_story: bool = true) -> void:
+	_cancel_web_transfer()
+	if clear_story and s and s.flags.erase("resume_story"):
+		_checkpoint()
+	stack.clear()
+	folio.close()
+	atlas.hide()
+	_rebind = ""
+	_receipt = ""
+	controls.lock()
+	_ignore_pointer = false
+	if s == null:
+		_title()
+	else:
+		hud.visible = s.mode != "arena"
+		_choice = 0
+		_target()
+
+func _open(route: String, replace: bool = false) -> void:
+	if route != "root:transfer":
+		_cancel_web_transfer()
+	if replace and not stack.is_empty():
+		stack.pop_back()
+	var index := stack.find(route)
+	if index >= 0:
+		stack.resize(index + 1)
+	else:
+		stack.append(route)
+	if route == "root:updates" and _android_updates_enabled() and not pages.update_available and not _update_checker.checking() and not _update_download.busy() and _update_path.is_empty():
+		_check_update()
+		return
+	_show()
+
+func _show_notice(text: String) -> void:
+	if s == null or not stack.is_empty() or atlas.visible:
+		return
+	_notice_message = text
+	_open("notice:details")
+
+func _show() -> void:
+	touch.set_active(false)
+	if stack.is_empty():
+		_resume()
+		return
+	hud.hide()
+	controls.lock()
+	var route: String = stack.back()
+	var group := route.get_slice(":",0)
+	var page := route.trim_prefix(group + ":")
+	var data: Dictionary
+	if group == "root":
+		if page == "updates":
+			if not pages.mac_updates:
+				pages.update_retained = _update_download.retained_paths()
+			pages.update_current_path = _update_path
+			pages.update_installer_active = _update_installer_opened
+		data = pages.make(s,page)
+	elif group == "notice":
+		data = {"title":"Message","body":_notice_message,"rows":[]}
+	else:
+		data = session.modules[group].panel(s,page)
+	if group == "story":
+		var chapter := session.story.resume_page(s,page)
+		if chapter and chapter != str(s.flags.get("resume_story","")):
+			s.flags.resume_story = chapter
+			_checkpoint()
+	if route == "social:npc:marcus" and s.mode == "field" and s.region == 0 and not s.flags.get("injured",false):
+		data.rows.append(s.row("do:rematch:marcus","Spar with Marcus","First to two guard breaks.","gear"))
+	if s:
+		while not s.messages.is_empty():
+			_receipt = s.messages.pop_front()
+	if _write_problem:
+		_receipt = _write_problem
+	elif OS.has_feature("web") and route in ["story:intro","root:pause","root:quit"] and archive.warning:
+		_receipt = archive.warning
+	if route == "social:tavern" and s and s.mode=="room" and s.place=="tavern":
+		data["beside_world"] = true
+	folio.open_panel(route,data,controls.text_scale,_receipt,"begin:1" if route=="root:journey" and folio._last!=route else "")
+	_receipt = ""
+
+func _back() -> void:
+	_cancel_web_transfer()
+	music.cue("ui")
+	if _rebind:
+		_rebind = ""
+		_show()
+		return
+	if stack.size() <= 1:
+		_resume()
+	else:
+		stack.pop_back()
+		_show()
+
+func _dispatch(code: String, replace: bool = false) -> void:
+	if code.begins_with("go:"):
+		_open(code.trim_prefix("go:"),replace)
+	elif code.begins_with("page:"):
+		_open(str(stack.back()).get_slice(":",0)+":"+code.trim_prefix("page:"),replace)
+	elif code.begins_with("do:"):
+		_command(code.trim_prefix("do:"))
+	elif code == "close":
+		_resume()
+	elif code == "back":
+		_back()
+	elif not stack.is_empty():
+		_show()
+
+func _select(id: String) -> void:
+	if stack.is_empty() or _rebind:
+		return
+	music.cue("ui")
+	var route: String = stack.back()
+	var group := route.get_slice(":",0)
+	if id in ["close","back"] or id.begins_with("go:") or id.begins_with("page:") or id.begins_with("do:"):
+		_dispatch(id)
+	elif group == "root":
+		_root(id)
+	else:
+		var result: String
+		if route == "eco:fish" and id.begins_with("line:"):
+			var cast: Dictionary = s.flags.eco.cast
+			var fish: String = cast.get("species","")
+			var pool: Vector2i = cast.get("p",Vector2i.ZERO)
+			var caught: int = s.flags.eco.log.get(fish,{}).get("caught",0)
+			result = session.eco.act(s,id)
+			if int(s.flags.eco.log.get(fish,{}).get("caught",0)) > caught:
+				field.angling.landed(pool,fish)
+		else:
+			result = session.modules[group].act(s,id)
+		if group == "story" or (group == "mines" and id.begins_with("pledge:")) or (group == "beyond" and (id.begins_with("shadow:") or id == "shadow_research")):
+			_checkpoint()
+		_dispatch(result,true)
+
+func _cancel_web_transfer() -> void:
+	if _transfer_mode == "web_import":
+		_transfer_mode = ""
+		_web_transfer.cancel_pending()
+	elif _transfer_mode in ["android_import", "android_export"]:
+		_transfer_mode = ""
+		if _transfer_dialog:
+			_transfer_dialog.hide()
+
+func _web_transfer_selected(bytes: PackedByteArray) -> void:
+	if _transfer_mode != "web_import" or s != null or stack.is_empty() or stack.back() != "root:transfer":
+		return
+	_transfer_mode = ""
+	var branch := "sync_branch_" + Crypto.new().generate_random_bytes(12).hex_encode()
+	var transfer := Transfer.new()
+	_receipt = "Imported as a separate branch. Choose it below to play." if transfer.import_bytes(bytes,branch,1) else transfer.error
+	_show()
+
+func _web_transfer_failed(reason: String) -> void:
+	if _transfer_mode == "web_import":
+		_transfer_mode = ""
+		_receipt = reason
+		if not stack.is_empty() and stack.back() == "root:transfer":
+			_show()
+
+func _web_transfer_cancelled() -> void:
+	if _transfer_mode == "web_import":
+		_transfer_mode = ""
+		_receipt = "File selection cancelled."
+		if not stack.is_empty() and stack.back() == "root:transfer":
+			_show()
+
+func _transfer_android_export_ready() -> bool:
+	var checked := Transfer.new()
+	if checked.read_record(_transfer_source,_transfer_slot).is_empty():
+		_transfer_mode = ""
+		_receipt = checked.error
+		return false
+	return true
+
+static func _transfer_should_hide_keyboard(platform: String, operation: String, focus: Control) -> bool:
+	return platform == "Android" and operation in ["android_import", "android_export"] and not (focus is LineEdit or focus is TextEdit)
+
+func _hide_transfer_keyboard(operation: String) -> void:
+	if _transfer_should_hide_keyboard(OS.get_name(),operation,get_viewport().gui_get_focus_owner()):
+		DisplayServer.virtual_keyboard_hide()
+
+func _transfer_dialog_cancelled() -> void:
+	var op := _transfer_mode
+	_transfer_mode = ""
+	if op in ["android_import", "android_export"]:
+		_hide_transfer_keyboard.call_deferred(op)
+
+func _transfer_file_selected(uri: String) -> void:
+	if _transfer_mode not in ["android_import", "android_export"]:
+		return
+	if s != null or stack.is_empty() or stack.back() != "root:transfer":
+		_transfer_mode = ""
+		return
+	var op := _transfer_mode
+	_transfer_mode = ""
+	_hide_transfer_keyboard.call_deferred(op)
+	if not uri.begins_with("content://"):
+		_receipt = "Android picker did not return a document. Nothing was transferred."
+		_show()
+		return
+	var transfer := Transfer.new()
+	if op == "android_import":
+		var input := FileAccess.open(uri,FileAccess.READ)
+		if input == null:
+			_receipt = "Document cannot be read."
+		elif input.get_length() < 1 or input.get_length() > Archive.LIMIT:
+			input.close()
+			_receipt = "Document is empty or exceeds the save size limit."
+		else:
+			var length := input.get_length()
+			var bytes := input.get_buffer(length)
+			var read_ok := bytes.size() == length and input.get_error() == OK
+			input.close()
+			var branch_name := "sync_branch_" + Crypto.new().generate_random_bytes(12).hex_encode()
+			if read_ok and transfer.import_bytes(bytes,branch_name,1):
+				_receipt = "Imported as a separate branch. Choose it below to play."
+			else:
+				_receipt = transfer.error if read_ok else "Incomplete document read. Nothing was imported."
+	else:
+		var bytes := transfer.read_record(_transfer_source,_transfer_slot)
+		if bytes.is_empty():
+			_receipt = transfer.error
+		else:
+			# ACTION_CREATE_DOCUMENT supplies a newly created empty document.
+			# Refuse nonempty or unreadable selections before opening with WRITE.
+			var existing := FileAccess.open(uri,FileAccess.READ)
+			if existing == null:
+				_receipt = "Selected document cannot be checked. Nothing was written."
+			elif existing.get_length() != 0:
+				existing.close()
+				_receipt = "Selected document is not empty. Nothing was written."
+			else:
+				existing.close()
+				var output := FileAccess.open(uri,FileAccess.WRITE)
+				if output == null:
+					_receipt = "Cannot open the selected document for writing."
+				else:
+					var wrote := output.store_buffer(bytes)
+					output.flush()
+					var okay := wrote and output.get_error() == OK
+					output.close()
+					var check := FileAccess.open(uri,FileAccess.READ)
+					if check == null:
+						okay = false
+					elif check.get_length() != bytes.size():
+						check.close()
+						okay = false
+					else:
+						okay = okay and check.get_buffer(bytes.size()) == bytes and check.get_error() == OK
+						check.close()
+					_receipt = "Export written and checked in the selected document." if okay else "Export could not be verified. Check the selected document."
+	_show()
+
+func _transfer_selected(folder: String) -> void:
+	if s != null or _transfer_mode.is_empty():
+		return
+	var op := _transfer_mode
+	_transfer_mode = ""
+	var id := Crypto.new().generate_random_bytes(12).hex_encode()
+	var transfer := Transfer.new()
+	if op == "export_record":
+		var destination := folder.path_join("EDILAS-export-" + id)
+		_receipt = "Export saved to " + destination if transfer.export_record(_transfer_source,_transfer_slot,destination) else transfer.error
+		_show()
+	elif op == "import_record":
+		var branch_name := "sync_branch_" + id
+		if transfer.import_record(folder,branch_name,1):
+			_receipt = "Imported as a separate branch. Choose it below to play."
+		else:
+			_receipt = transfer.error
+		_show()
+
+func _update_checked(result: Dictionary) -> void:
+	pages.update_status = str(result.get("message","Update check failed."))
+	_update_candidate = result.duplicate(true) if result.get("state", "") == "available" else {}
+	pages.update_available = not _update_candidate.is_empty()
+	hud.set_update_available(pages.update_available)
+	if not stack.is_empty() and stack.back() == "root:updates":
+		_show()
+
+func _android_updates_enabled() -> bool:
+	return OS.has_feature("android")
+
+func _mac_updates_enabled() -> bool:
+	return OS.get_name() == "macOS" and not _android_updates_enabled()
+
+func _mac_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version",""))
+
+func _open_release_page(url: String) -> Error:
+	return OS.shell_open(url)
+
+func _open_mac_update() -> void:
+	if not pages.mac_updates or not pages.update_available or _update_checker.checking():
+		return
+	if stack.is_empty() or stack.back() != "root:updates":
+		return
+	var url := UpdateChecker.Release.mac_page(str(_update_candidate.get("mac_tag","")),_mac_version())
+	if url.is_empty():
+		pages.update_status = "Check for updates again."
+	elif _open_release_page(url) != OK:
+		pages.update_status = "Could not open GitHub in your browser. Try again."
+	else:
+		pages.update_status = "Download EDILAS-macOS.zip on GitHub. Save and quit, unzip it, then replace EDILAS.app in the same folder."
+	_update_refresh()
+
+func _release_source() -> Variant:
+	return JSON.parse_string(FileAccess.get_file_as_string("res://updater/source.json"))
+
+func _installed_update_code() -> int:
+	var info: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://updater/build.json")) if FileAccess.file_exists("res://updater/build.json") else {}
+	return int(info.get("android_version_code",0)) if info is Dictionary else 0
+
+func _check_update() -> void:
+	if _update_checker.checking() or _update_download.busy() or not _update_path.is_empty():
+		return
+	_update_candidate.clear()
+	pages.update_available = false
+	hud.set_update_available(false)
+	var source: Variant = _release_source()
+	if source is not Dictionary:
+		pages.update_status = "Release source configuration is invalid."
+	elif str(source.get("owner", "")).is_empty() or str(source.get("repo", "")).is_empty():
+		pages.update_status = "No official release source is configured."
+	elif pages.mac_updates:
+		var result: Dictionary = _update_checker.check_mac(str(source.owner),str(source.repo),_mac_version())
+		pages.update_status = str(result.get("message","Update check failed."))
+	elif not _android_updates_enabled():
+		pages.update_status = "Game updates are available on Mac and Android."
+	else:
+		var result: Dictionary = _update_checker.check(str(source.owner),str(source.repo),_installed_update_code())
+		pages.update_status = str(result.get("message","Update check failed."))
+	_update_refresh()
+
+func _update_refresh() -> void:
+	if not stack.is_empty() and stack.back() == "root:updates":
+		_show()
+
+func _update_downloaded(result: Dictionary) -> void:
+	pages.update_downloading = false
+	pages.update_status = str(result.get("message", "Update download failed."))
+	if result.get("state", "") == "ready":
+		_update_path = str(result.get("path", ""))
+		pages.update_downloaded = not _update_path.is_empty()
+	var open_now: bool = _install_after_download and pages.update_downloaded and _app_focused and not stack.is_empty() and stack.back() == "root:updates"
+	_install_after_download = false
+	if open_now:
+		_update_action("install_update")
+		return
+	_update_refresh()
+
+func _update_installer_outcome(state: String, message: String) -> void:
+	pages.update_status = message
+	_update_handoff = state == "installer_opened"
+	_update_installer_opened = state == "installer_opened"
+	_update_refresh()
+
+func _update_action(action: String) -> void:
+	match action:
+		"download_update":
+			if _update_candidate.is_empty() or _update_download.busy() or not _update_path.is_empty():
+				return
+			var source: Variant = _release_source()
+			if source is not Dictionary:
+				pages.update_status = "Release source configuration is invalid."
+			else:
+				var result: Dictionary = _update_download.begin(str(source.get("owner", "")),str(source.get("repo", "")),int(_update_candidate.get("version",0)),str(_update_candidate.get("asset_url", "")),int(_update_candidate.get("asset_size",0)),str(_update_candidate.get("sha256", "")),str(_update_candidate.get("tag", "")))
+				pages.update_status = str(result.get("message", "Update download failed."))
+				pages.update_downloading = result.get("state", "") == "downloading"
+				if pages.update_downloading:
+					_download_version = int(_update_candidate.version)
+					_install_after_download = true
+		"cancel_update":
+			_update_download.cancel()
+			_install_after_download = false
+			pages.update_downloading = false
+			pages.update_status = "Update download canceled."
+		"install_update":
+			if _update_path.is_empty() or _update_handoff:
+				return
+			if OS.has_feature("android") and s and not save(false):
+				pages.update_status = "Could not save your journey. Retry after resolving the save error."
+				_update_refresh()
+				return
+			var result: Dictionary = _update_installer.open_installer(_update_path,_download_version)
+			pages.update_status = str(result.get("message", "Installer unavailable."))
+			_update_handoff = result.get("state", "") == "pending"
+		"discard_update":
+			if _update_download.discard_retained(_update_path,_update_handoff):
+				_update_path = ""
+				pages.update_downloaded = false
+				pages.update_status = "Downloaded update discarded."
+			else:
+				pages.update_status = "Cannot discard while an installer is using the file."
+	_update_refresh()
+
+func _root(id: String) -> void:
+	var kind := id.get_slice(":",0)
+	var value := id.get_slice(":",1)
+	match kind:
+		"download_update", "cancel_update", "install_update", "discard_update":
+			_update_action(kind)
+			return
+		"installer_closed":
+			if not _update_installer_opened:
+				return
+			_update_installer_opened = false
+			_update_handoff = false
+			pages.update_status = "Installer marked closed. You may retry or discard the download."
+			_update_refresh()
+			return
+		"discard_old_update":
+			var old_path := "user://updates/" + value
+			if _update_download.discard_retained(old_path,_update_handoff):
+				pages.update_status = "Previous download discarded."
+			else:
+				pages.update_status = "Could not discard the download. Close the Android installer first."
+			_update_refresh()
+			return
+		"check_update":
+			_check_update()
+			return
+		"mac_update":
+			_open_mac_update()
+			return
+		"import_record", "export_record", "export_branch":
+			if s != null or (OS.has_feature("mobile") and not OS.has_feature("android") and not OS.has_feature("web")):
+				_receipt = "Manual transfer is unavailable here."
+				_show()
+			elif OS.has_feature("web"):
+				if _transfer_mode == "web_import":
+					_receipt = "A file selection is already open. Return to cancel it."
+					_show()
+					return
+				var exporting := kind != "import_record"
+				_transfer_source = value if kind == "export_branch" else archive._directory.trim_prefix("user://")
+				_transfer_slot = int(id.get_slice(":",2)) if kind == "export_branch" else int(value) if kind == "export_record" else 1
+				if exporting:
+					var transfer := Transfer.new()
+					var bytes := transfer.read_record(_transfer_source,_transfer_slot)
+					if bytes.is_empty():
+						_receipt = transfer.error
+					elif _web_transfer.download(bytes):
+						_receipt = "Download requested. Check your browser downloads."
+					else:
+						_receipt = "The browser download could not be requested."
+					_show()
+				else:
+					_transfer_mode = "web_import"
+					_web_transfer.pick()
+			elif OS.has_feature("android") and not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+				_receipt = "This Android device does not offer a supported document picker."
+				_show()
+			else:
+				var exporting := kind != "import_record"
+				_transfer_mode = ("android_export" if exporting else "android_import") if OS.has_feature("android") else ("export_record" if exporting else "import_record")
+				_transfer_source = value if kind == "export_branch" else archive._directory.trim_prefix("user://")
+				_transfer_slot = int(id.get_slice(":",2)) if kind == "export_branch" else int(value) if kind == "export_record" else 1
+				if OS.has_feature("android") and exporting and not _transfer_android_export_ready():
+					_show()
+					return
+				_transfer_dialog.file_mode = (FileDialog.FILE_MODE_SAVE_FILE if exporting else FileDialog.FILE_MODE_OPEN_FILE) if OS.has_feature("android") else FileDialog.FILE_MODE_OPEN_DIR
+				_transfer_dialog.current_file = "EDILAS-pilgrimage.edilas" if OS.has_feature("android") and exporting else ""
+				_transfer_dialog.title = "Choose a document" if OS.has_feature("android") else ("Choose an export parent folder" if exporting else "Choose the folder containing pilgrimage.edilas")
+				_transfer_dialog.popup_centered_ratio(0.8)
+			return
+		"open_transfer":
+			if s != null or not value.begins_with("sync_branch_") or not value.is_valid_ascii_identifier():
+				return
+			var candidate := Archive.new(value,true)
+			var branch_slot := int(id.get_slice(":",2))
+			var loaded_branch := candidate.read_slot(branch_slot)
+			if loaded_branch == null:
+				_receipt = candidate.error
+				_show()
+				return
+			archive = candidate
+			pages.archive = archive
+			session.restore(loaded_branch)
+			_activate()
+			hud.toast(candidate.warning)
+			if s.flags.has("resume_story") and s.mode != "arena":
+				var saved_page := session.story.resume_page(s,str(s.flags.resume_story))
+				if saved_page != "":
+					_open("story:" + saved_page)
+			return
+		"slot":
+			pages.slot = int(value)
+			pages.new_style = Pages.Cloak.safe(s.flags.get("pilgrim_style",0)) if pages.branch and s else 0
+			pages.world_seed = randi_range(1,2147483646)
+			_open("root:journey")
+			return
+		"begin":
+			if archive.occupied(pages.slot):
+				_receipt = "Record already in use. Pick an empty one."
+				_back()
+				return
+			if pages.branch and not save(false):
+				return
+			session.begin(pages.slot,pages.world_seed,int(value),s if pages.branch else null)
+			if pages.new_style: session.s.flags.pilgrim_style = pages.new_style
+			_activate()
+			_checkpoint()
+			_open("story:intro")
+			return
+		"load":
+			var loaded := archive.read_slot(int(value))
+			if loaded:
+				session.restore(loaded)
+				_activate()
+				hud.toast(archive.warning)
+				if s.flags.has("resume_story") and s.mode != "arena":
+					var saved_page := session.story.resume_page(s,str(s.flags.resume_story))
+					if saved_page != "":
+						_open("story:" + saved_page)
+				return
+			_receipt = archive.error
+		"reroll": pages.world_seed = randi_range(1,2147483646)
+		"tailor":
+			pages.draft_style = pages.new_style if stack.back()=="root:journey" else Pages.Cloak.safe(s.flags.get("pilgrim_style",0))
+			pages.preview_heading = 1
+			_open("root:tailor")
+			return
+		"dye","clasp","view_pilgrim","wear_style":
+			if stack.is_empty() or stack.back()!="root:tailor": return
+			var count := Pages.Cloak.PINS.size()
+			var dye := floori(pages.draft_style/float(count))
+			match kind:
+				"dye": pages.draft_style = ((dye+1)%Pages.Cloak.DYES.size())*count + pages.draft_style%count
+				"clasp": pages.draft_style = dye*count+(pages.draft_style+1)%count
+				"view_pilgrim": pages.preview_heading = (pages.preview_heading+1)%8
+				"wear_style":
+					if stack.has("root:journey"):
+						pages.new_style = pages.draft_style
+					elif s:
+						var previous: Variant = s.flags.get("pilgrim_style")
+						s.flags.pilgrim_style = pages.draft_style
+						if not save(false):
+							if previous == null: s.flags.erase("pilgrim_style")
+							else: s.flags.pilgrim_style = previous
+							_show()
+							return
+						actors.pilgrim_style = pages.draft_style
+					_back()
+					return
+		"save":
+			save()
+			return
+		"save_quit","discard":
+			if id == "discard":
+				_title()
+			elif save(false):
+				if OS.has_feature("web") and not OS.is_userfs_persistent():
+					_open("root:temporary")
+				else:
+					_title()
+			return
+		"difficulty":
+			s.difficulty = (s.difficulty+1)%3
+		"bind":
+			_rebind = value
+			folio.message("Press a keyboard key for %s. Back or Escape cancels." % value)
+			return
+		"reset_keys": controls.keys = Controls.DEFAULTS.duplicate()
+		"font": controls.text_scale = Pages.SCALES[(Pages.SCALES.find(controls.text_scale)+1)%4]
+		"dungeon_view": controls.dungeon_view = (controls.dungeon_view+1)%Controls.DUNGEON_VIEWS.size()
+		"motion": controls.reduced = not controls.reduced
+		"contrast": controls.high_contrast = not controls.high_contrast
+		"hints": s.flags.hints = not s.flags.get("hints",true)
+		"assist": controls.assists = not controls.assists
+		"sound": controls.set(value,float((roundi(controls.get(value)*10)+1)%11)/10.0)
+	if kind in ["font","dungeon_view","motion","contrast","sound","reset_keys","assist"]:
+		_settings()
+	_show()
+
+func _settings() -> void:
+	if not controls.save_config():
+		_receipt = "Settings apply until exit. Local storage was unavailable."
+	_apply()
+
+func _command(id: String) -> void:
+	var kind := id.get_slice(":",0)
+	var value := id.get_slice(":",1)
+	_resume()
+	match kind:
+		"exit": session.leave()
+		"home": session.go_home()
+		"sleep":
+			if s.near("bed") or s.near("hearth"):
+				session.rest()
+		"boss", "rematch": session.fight(value,kind == "rematch")
+		"retry":
+			var origin: Dictionary = s.travel.encounter
+			session.fight(origin.boss,origin.again)
+		"leave":
+			if s.mode == "arena":
+				if s.arena.get("state","") != "death":
+					session._resolve_match("lost")
+					_checkpoint()
+			else:
+				session.leave()
+		"shadow_world": session.enter_shadow_world()
+		"depth": session.descend(int(value))
+		"enter": session.enter(value)
+		"build":
+			if s.mode == "field" and not s.battle.get("aggro",false):
+				build = value
+				cursor = Vector2i(s.pos.round())+Vector2i(s.facing.round())
+				_preview()
+			else:
+				hud.toast("Build outdoors, clear of combat.")
+		"map": _map()
+
+func _map() -> void:
+	touch.set_active(false)
+	controls.lock()
+	hud.hide()
+	field.hide()
+	var target_id := "shadow_exit" if s.mode == "shadow_field" else session.story.target(s)
+	var objective := "Return through the gate at the crossroads" if s.mode == "shadow_field" else session.story.objective(s)
+	atlas.open_map(s,session.world,target_id,objective,controls.text_scale)
+
+func _pin(id: String) -> void:
+	s.flags.pin = id
+	_resume()
+
+func _warp(id: String) -> void:
+	_resume()
+	session.warp(id)
+
+func _preview() -> void:
+	preview = session.craft.can_place(s,cursor,build)
+
+func _place() -> void:
+	if session.craft.place_block(s,cursor,build):
+		_checkpoint()
+	_preview()
+
+func _target() -> void:
+	if s == null or s.mode == "arena":
+		targets.clear()
+		target = {}
+		return
+	var cell := Vector2i(s.pos.round())
+	if _last_cell != cell or _last_location != s.place:
+		_choice = 0
+		_last_cell = cell
+		_last_location = s.place
+	targets = session.candidates()
+	target = targets[_choice % targets.size()] if targets.size() else {}
+
+func _action(id: String) -> void:
+	if not stack.is_empty() or atlas.visible:
+		return
+	if s == null:
+		if id in Pages.LINKS:
+			_dispatch(Pages.LINKS[id])
+		return
+	if build:
+		if id == "interact":
+			_place()
+			return
+		build = ""
+		controls.lock()
+		if id in ["pause","build"]:
+			return
+	if s.mode == "arena" and id not in ["pause","quick"]:
+		return
+	match id:
+		"interact":
+			_target()
+			if not target.is_empty():
+				_dispatch(session.interact(target))
+		"next":
+			_choice += 1
+			_target()
+		"map": _map()
+		"quick": save()
+		_:
+			if Pages.LINKS.has(id):
+				_dispatch(Pages.LINKS[id])
+
+func _input(event: InputEvent) -> void:
+	if _quitting:
+		return
+	if event.is_pressed() and not event.is_echo():
+		music.activate()
+		var touch_input := event is InputEventScreenTouch
+		var pad_input := event is InputEventJoypadButton
+		var key_input := event is InputEventKey
+		if touch_input or pad_input or key_input:
+			if controls.gamepad != pad_input or controls.touch != touch_input:
+				controls.gamepad = pad_input
+				controls.touch = touch_input
+				_apply()
+	if atlas.visible:
+		if event.is_action_pressed("ed_map"):
+			_resume()
+			get_viewport().set_input_as_handled()
+		return
+	if _rebind and event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode not in [KEY_ESCAPE,KEY_NONE,KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN,KEY_META,KEY_SHIFT,KEY_CTRL,KEY_ALT]:
+			controls.change(_rebind,event.keycode)
+			_settings()
+		_rebind = ""
+		_show()
+		get_viewport().set_input_as_handled()
+		return
+	if folio.visible:
+		if folio.shortcut(event):
+			get_viewport().set_input_as_handled()
+		return
+	if not s:
+		return
+	if event is InputEventMouseButton and not event.pressed:
+		_ignore_pointer = false
+	if build:
+		if event is InputEventMouseMotion:
+			cursor = Vector2i(field.unproject(event.position).round())
+			_preview()
+		if event.is_action_pressed("ed_imprint"):
+			session.craft.rotate(s)
+			_preview()
+			get_viewport().set_input_as_handled()
+			return
+		if event.is_action_pressed("ed_touch_undo") or (event is InputEventJoypadButton and event.is_action_pressed("ed_switch")) or (event is InputEventKey and event.pressed and event.ctrl_pressed and event.keycode == KEY_Z):
+			session.craft.undo(s)
+			_preview()
+			get_viewport().set_input_as_handled()
+			return
+		for name_id: String in ["up","left","down","right"]:
+			if event.is_action_pressed("ed_"+name_id,true):
+				cursor += {"up":Vector2i.UP,"down":Vector2i.DOWN,"right":Vector2i.RIGHT,"left":Vector2i.LEFT}[name_id]
+				_preview()
+				get_viewport().set_input_as_handled()
+				return
+	for a: String in ["interact","next","map","quick","inventory","gear","craft","build","journal","settlement","mark","pause"]:
+		if event.is_action_pressed("ed_"+a):
+			get_viewport().set_input_as_handled()
+			_action(a)
+			return
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not s or folio.visible or atlas.visible or s.mode == "arena":
+		return
+	if event is InputEventMouseButton and event.pressed:
+		if build:
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				cursor = Vector2i(field.unproject(event.position).round())
+				_place()
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				_action("pause")
+			return
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			var nearest := 58.0
+			var hit: Dictionary = {}
+			for a: Dictionary in targets:
+				var foot := field.project(Vector2(a.p))
+				var door := field.interaction_point(a)
+				var point: Vector2 = event.position + Vector2(0,28)
+				var distance := minf(point.distance_to(foot),point.distance_to(door))
+				if distance < nearest:
+					nearest = distance
+					hit = a
+			if not hit.is_empty():
+				_ignore_pointer = true
+				_dispatch(session.interact(hit))
+
+func _physics_process(dt: float) -> void:
+	if _quitting:
+		return
+	if paused():
+		return
+	var move := controls.motion()
+	if s.mode != "arena":
+		move = field.direction(move)
+	var aim := field.direction(get_viewport().get_mouse_position() - field.project(s.pos))
+	var click := not _ignore_pointer and get_viewport().gui_get_hovered_control() == null
+	var command := controls.read(move,aim,click)
+	var response := session.step(dt,command)
+	if s.mode != "arena" and Engine.get_physics_frames() % 15 == 0 and hud.quiet():
+		var line := Guide.cue(s,_keys,controls.gamepad,controls.touch)
+		if line:
+			hud.toast(line)
+	if response != "":
+		_dispatch(response)
+	if s.elapsed - _last_save >= 120.0 and not s.battle.get("aggro", false):
+		_last_save = s.elapsed
+		_checkpoint()
+
+func _process(dt: float) -> void:
+	if _quitting:
+		return
+	var compact_input := controls.touch and Touch.compact_window()
+	if controls.compact_touch != compact_input:
+		_apply()
+	music.update(s,not stack.is_empty() or atlas.visible)
+	touch.set_build_mode(not build.is_empty())
+	touch.set_active(touch_platform and _app_focused and s != null and stack.is_empty() and not atlas.visible)
+	if s:
+		_render(dt)
+
+func _draw_arena() -> void:
+	if s and s.mode == "arena":
+		session.arena.draw(stage,s,get_viewport().get_visible_rect().size,actors,controls.reduced)
+
+func _render(dt: float) -> void:
+	# Shrine-completion guidance belongs only to the floor where it was issued.
+	var location := "%s|%s|%d" % [s.mode,s.place,s.floor_no]
+	if _toast_location != "" and location != _toast_location:
+		var old_hint := "The seal opens. Find the stairs."
+		while s.messages.has(old_hint):
+			s.messages.erase(old_hint)
+		hud.dismiss_toast(old_hint)
+	_toast_location = location
+	if atlas.visible:
+		return
+	var solo := s.mode == "arena"
+	var free := stack.is_empty() and not atlas.visible
+	stage.visible = solo
+	_note_seconds = maxf(0.0,_note_seconds-dt)
+	_arena_note.visible = solo and _note_seconds > 0.0 and free
+	field.visible = not solo
+	hud.visible = not solo and free
+	if solo:
+		stage.queue_redraw()
+		return
+	if free:
+		_target()
+	var fishing: bool = not stack.is_empty() and stack.back() == "eco:fish" and folio.visible
+	field.angling.update(s,fishing,dt)
+	field.valve_board = not stack.is_empty() and stack.back() == "puzzle:shrine" and folio.visible and folio._source_data.get("bank_view",false)
+	field.service_board = not stack.is_empty() and stack.back()=="social:tavern" and folio.visible and folio._source_data.get("beside_world",false)
+	field.update_service(s,dt)
+	field.update_valves(s,dt,controls.reduced)
+	if fishing or field.valve_board or field.service_board:
+		var edge := folio.book.position
+		var viewport_size := get_viewport().get_visible_rect().size
+		field.interaction_center = Vector2(edge.x,viewport_size.y)*0.5 if viewport_size.x >= viewport_size.y else Vector2(viewport_size.x,edge.y)*0.5
+	field.refresh(s,target,build,cursor,preview == "",controls.reduced)
+	if not free:
+		return
+	while not s.messages.is_empty():
+		hud.toast(s.messages.pop_front())
+	var title: String = Session.REGIONS[s.region]
+	var prompt := ""
+	var warning := session.eco.status(s)
+	var objective := session.story.objective(s)
+	var track: String = s.flags.get("pin","")
+	if track == "":
+		track = session.story.target(s)
+	if s.mode == "shadow_field":
+		title = "Shadow World"
+		track = "shadow_exit"
+		objective = "Return through the gate at the crossroads"
+	elif s.mode == "room":
+		title = {"home":"Farmhouse","shop":"Provisions","tavern":"Rusty Tankard"}[s.place]
+		track = "hearth" if track == "hearth" else "exit"
+	elif s.mode == "dungeon":
+		var dungeon := s.place.trim_prefix("dungeon")
+		title = (str(Terrain.DUNGEONS[int(dungeon)]) if dungeon.is_valid_int() else s.place.capitalize()) + "  ·  %d" % s.floor_no
+		if s.place == "strata":
+			title = session.mines.status(s) + "  ·  %d" % s.floor_no
+		track = "stairs" if session.puzzle.solved(s) else "shrine"
+		objective = "Find the shrine" if track == "shrine" else "Reach the stairs"
+		if track == "shrine" and s.place == "dungeon0" and s.floor_no == 2 and session.puzzle._rule(s) == 1:
+			objective = "Open the three drains"
+		if track == "stairs" and s.difficulty > 0 and not session.combat.cleared(s):
+			objective = "Defeat one foe to open the stairs"
+		if session.beyond.status(s) != "":
+			objective += "   ·   " + session.beyond.status(s)
+	var destination := session.world.lookup(track)
+	var vector := Vector2.ZERO
+	if destination:
+		vector = field.project(Vector2(destination.p)) - field.project(s.pos)
+		if s.mode == "field" and s.flags.get("pin","") != "":
+			objective = "Pinned  ·  " + destination.name
+		var distance := ceili(s.pos.distance_to(Vector2(destination.p)))
+		if s.mode == "dungeon":
+			var route: Dictionary = path_guidance.guidance(s,session.world,Vector2i(destination.p),dt)
+			if route.status == "route" and not route.path.is_empty():
+				var direction: Vector2 = field.project(Vector2(route.path[0])) - field.project(s.pos)
+				if not direction.is_zero_approx():
+					vector = direction.normalized() * maxf(81.0,vector.length())
+				objective += "   ·   via passages   ·   %dm direct" % distance
+			elif route.status == "unreachable":
+				objective += "   ·   %dm straight line" % distance
+			else:
+				objective += "   ·   %dm direct" % distance
+		else:
+			objective += "   ·   %dm" % distance
+	if build:
+		title = "Build   ·   " + build.capitalize()
+		objective = "Choose a tile  •  %s rotate  •  Undo  •  %s finish" % [_keys.imprint,_keys.pause] if controls.touch else ("Choose a tile  •  %s rotate  •  D-left undo  •  %s finish" % [_keys.imprint,_keys.pause] if controls.gamepad else "Choose a tile  •  %s rotate  •  Ctrl Z undo  •  Esc finish" % _keys.imprint)
+		prompt = "%s    %s" % [_keys.interact,"Place "+build.capitalize() if build != "remove" else "Salvage"]
+		warning = preview if preview != "" else "Ready   ·   " + str(cursor)
+		vector = Vector2.ZERO
+	elif target:
+		prompt = "%s    %s" % [_keys.interact,target.name]
+		if targets.size() > 1:
+			prompt += "     ·     %s  %d/%d" % [_keys.next,_choice%targets.size()+1,targets.size()]
+	if s.battle.aggro and warning == "":
+		warning = "Watch the marked ground." if controls.touch else "%s strike   ·   %s guard   ·   %s roll" % [_keys.attack,_keys.guard,_keys.dodge]
+	hud.progress = clampf(float(s.xp) / session.mark.next_xp(s),0.0,1.0) if s.level < 50 else 1.0
+	hud.refresh(s,title,vector,objective,prompt,warning,dt)

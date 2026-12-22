@@ -1,0 +1,12 @@
+#!/bin/sh
+# Point GODOT_BIN at a Godot 4.8 executable to use another installation.
+set -eu
+engine=${GODOT_BIN:-$(command -v godot4 || command -v godot || true)}
+if [ ! -x "$engine" ] && [ -z "${GODOT_BIN:-}" ]; then
+    engine=/Applications/Godot.app/Contents/MacOS/Godot
+fi
+if [ ! -x "$engine" ]; then
+    printf '%s\n' 'Set GODOT_BIN to a Godot 4.8 executable.' >&2
+    exit 127
+fi
+exec "$engine" "$@"

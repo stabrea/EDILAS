@@ -1,0 +1,40 @@
+# Local Godot cache and generated build products
+.godot/
+export/
+build/
+dist/
+*.apk
+*.aab
+*.apks
+*.idsig
+*.pck
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+
+# Local playtest evidence and player records
+evidence/
+*.edilas
+*.edilas.writing
+# Synthetic fixture made specifically for save migration tests
+!tests/fixtures/pre_gear_v1.edilas
+
+# Signing material and local credentials must stay outside the repository
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.key
+*.pem
+passphrase
+export_credentials.cfg
+passphrase.*
+*.zip
+*.app/
+*.p8
+*.mobileprovision
+*.dmg
