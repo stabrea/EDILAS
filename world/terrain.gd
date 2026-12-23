@@ -2,9 +2,13 @@ extends RefCounted
 
 # The Atlas is pure with respect to the campaign. Chunks cache the immutable base
 # only. Depletion, warding, exploration and building belong to the live session.
-const VERSION := 1
+const VERSION := 1 # Archive envelope. New geography is opt-in per record.
+const SEEDED_SITES := 3
+const WILDS := 4
+const Frontier = preload("res://world/frontier.gd")
 const SIDE := 16
 const CACHE_LIMIT := 100
+const PALETTE_LIMIT := 256
 const CITIES := ["Haven • Community Hall", "Verdant Rest", "Ironhold", "Port Duskfall",
 	"Grimwatch", "Sanctuary", "The Golden Terrace", "Ancient Greenhouse",
 	"Dragon's Lair", "Ocean Temple", "Hall of Moving Shadows", "Last Caravan"]
@@ -31,6 +35,7 @@ const ROUTINES := {
 }
 
 var seed_value: int
+var generation: int
 var anchors: Array[Dictionary] = []
 var residents: Array[Dictionary] = []
 var chunks: Dictionary = {}
@@ -44,9 +49,16 @@ var _props: Dictionary = {}
 var _water: Dictionary = {}
 var _noise := FastNoiseLite.new()
 var _spawn_cache: Dictionary = {}
+var frontier: Frontier
+# Most chunks repeat a handful of immutable base cells. Reuse them without
+# holding a reference to any coordinate-specific discovery or live state.
+var _palette: Dictionary = {}
 
-func _init(world_seed: int) -> void:
+func _init(world_seed: int, expanded: bool = true, seeded_sites: bool = false, wilds: bool = false) -> void:
 	seed_value = world_seed
+	generation = WILDS if wilds else (SEEDED_SITES if seeded_sites else (2 if expanded else 1))
+	if expanded:
+		frontier = Frontier.new(world_seed,wilds)
 	_noise.seed = world_seed & 0x7fffffff
 	_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	_noise.frequency = 0.058
@@ -112,16 +124,43 @@ func _haven() -> void:
 			Vector2i(5, -1), Vector2i(-6, 3), Vector2i(1, -6)]:
 		_lamp(p)
 
+# Leave one town on each bank of the main road. Each seed chooses the bank
+# and the site independently. The southern road skirts the house to meet its
+# door, hence the extra three cells of clearance from the start of a chapter.
+# These bands leave the ruins, port piers, side caves and all gates untouched.
+static func town_position(world_seed: int, index: int, layout: int) -> Vector2i:
+	if index == 0:
+		return Vector2i(-11,-6)
+	var optional := index > 6
+	var region := index - 6 if optional else index
+	var origin := Vector2i(34 * region,0)
+	if layout < SEEDED_SITES:
+		return origin + (Vector2i(8,14) if optional else Vector2i(2,-4))
+	var banks := _site_roll(world_seed,origin,4817)
+	var south := optional != bool(banks & 1)
+	var roll := _site_roll(world_seed,Vector2i(index,region),6311)
+	if south:
+		return origin + Vector2i(3 + roll%5,7 + (roll>>8)%7)
+	return origin + Vector2i(roll%5,-4 - (roll>>8)%10)
+
+static func _site_roll(world_seed: int, p: Vector2i, salt: int) -> int:
+	# Legacy terrain only uses the low 31 bits. Keep the sign of imported
+	# seeds significant for this layout without changing old resource rolls.
+	return _mix(world_seed,p,salt ^ (0x3a3218db if world_seed<0 else 0))
+
+func _settlement(index: int, region: int) -> void:
+	var city := town_position(seed_value,index,generation)
+	_spur(city,true)
+	_poi("town%d" % index,"town",city,region,CITIES[index],true)
+	_lamp(city + Vector2i(2,2))
+
 func _pilgrimage() -> void:
 	_road()
 	for i: int in 7:
 		var x := i * 34
 		var side := 1 if i % 2 == 1 else -1
 		if i > 0:
-			var city := Vector2i(x + 2, -4)
-			_spur(city, true)
-			_poi("town%d" % i, "town", city, i, CITIES[i], true)
-			_lamp(Vector2i(x + 4, -2))
+			_settlement(i,i)
 		var cave := Vector2i(x + 14, side * 6)
 		var ruin := Vector2i(x + 11, -side * 10)
 		var gate := Vector2i(x + 24, -2)
@@ -138,16 +177,22 @@ func _detours() -> void:
 	# Optional sites never sit on the road into a later chapter. Their
 	# region is explicit so map markers and travel cannot skip a gate.
 	for i: int in range(1,6):
-		var town := Vector2i(34 * i + 8, 14)
-		_spur(town, true)
-		_poi("town%d" % (6 + i), "town", town, i, CITIES[6 + i], true)
-		_lamp(town + Vector2i(2, 2))
+		_settlement(6+i,i)
 	for i: int in 6:
 		var cave := Vector2i(34 * i + 18, -13)
+		if generation >= SEEDED_SITES and i > 0:
+			var roll := _site_roll(seed_value,cave,3727)
+			# The light on Port Duskfall's third pier occupies (121,-4).
+			# Route the northbound spur to one side of that pier.
+			var dx: int = [17,18,20][roll%3] if i==3 else 17+roll%4
+			cave = Vector2i(34*i+dx,-10-(roll>>8)%5)
 		_spur(cave)
 		_poi("dungeon%d" % (7 + i), "dungeon", cave, i, DUNGEONS[7 + i])
 	for i: int in [3,5]:
 		var breach := Vector2i(34 * i + 21, 8)
+		if generation >= SEEDED_SITES:
+			var roll := _site_roll(seed_value,breach,7199)
+			breach = Vector2i(34*i+19+roll%3,7+(roll>>8)%6)
 		var kind := "rift" if i == 3 else "shadow"
 		_spur(breach)
 		_poi(kind, kind, breach, i, "The Moving Rift" if i == 3 else "Shadow World")
@@ -302,8 +347,11 @@ func region_at(p: Vector2i) -> int:
 	return clampi(1 + floori((coast - 28.0) / 34.0), 0, 6)
 
 func _hash(p: Vector2i, salt: int = 0) -> int:
+	return _mix(seed_value,p,salt)
+
+static func _mix(world_seed: int,p: Vector2i,salt: int) -> int:
 	# Two rounds of bounded integer mixing. No global or frame-dependent RNG.
-	var h := (seed_value ^ (p.x * 73856093) ^ (p.y * 19349663) ^ salt) & 0x7fffffff
+	var h := (world_seed ^ (p.x * 73856093) ^ (p.y * 19349663) ^ salt) & 0x7fffffff
 	h = (((h >> 16) ^ h) * 0x45d9f3b) & 0x7fffffff
 	h = (((h >> 16) ^ h) * 0x45d9f3b) & 0x7fffffff
 	return h ^ (h >> 16)
@@ -314,13 +362,15 @@ func terrain(p: Vector2i) -> Dictionary:
 	var fixed := _safe.has(p)
 	var ground := "road" if road else "grass"
 	var prop: String = _props.get(p, "")
+	var field := 0.0
+	var roll := -1
 	if _water.has(p):
 		ground = "water"
 	elif p in _landscape:
 		ground = _landscape[p]
 	elif not fixed and not _clearing.has(p) and prop.is_empty():
-		var field := _noise.get_noise_2d(p.x + 117, p.y - 285)
-		var roll := _hash(p) % 1000
+		field = _noise.get_noise_2d(p.x + 117, p.y - 285)
+		roll = _hash(p) % 1000
 		if field < _floodline(region):
 			ground = "water" if region in [0, 1, 3, 6] else "hazard"
 			if ground == "water" and roll < 96:
@@ -330,8 +380,13 @@ func terrain(p: Vector2i) -> Dictionary:
 				ground = "stone"
 			prop = _flora(region, ground, roll, field)
 	var solid := _solids.has(p) or ground in ["wall", "water", "hazard"] or prop in ["tree", "ore"]
-	return {"region": region, "ground": ground, "object": prop,
+	var cell := {"region": region, "ground": ground, "object": prop,
 		"solid": solid, "protected": fixed or _props.has(p)}
+	if frontier and roll >= 0:
+		frontier.surface(p,cell,roll,field)
+	if cell.ground == "water" and not _solids.has(p) and cell.object in ["", "fish"]:
+		cell.swimmable = true
+	return cell
 
 func _floodline(region: int) -> float:
 	match region:
@@ -359,6 +414,17 @@ func _flora(region: int, ground: String, roll: int, field: float) -> String:
 		if roll < 167: return "herb"
 	return ""
 
+func _prototype(cell: Dictionary) -> Dictionary:
+	cell.make_read_only()
+	if cell.has("landmark_id"):
+		return cell
+	var prior: Variant = _palette.get(cell)
+	if prior != null:
+		return prior
+	if _palette.size() < PALETTE_LIMIT:
+		_palette[cell] = cell
+	return cell
+
 func tile(p: Vector2i) -> Dictionary:
 	# Arithmetic shifts and low bits keep -1 in chunk -1, offset 15.
 	var chunk := Vector2i(p.x >> 4, p.y >> 4)
@@ -366,21 +432,28 @@ func tile(p: Vector2i) -> Dictionary:
 	if cells.is_empty():
 		if chunks.size() >= CACHE_LIMIT:
 			chunks.erase(chunks.keys()[0])
-		for y: int in SIDE:
-			for x: int in SIDE:
-				cells.append(terrain(chunk * SIDE + Vector2i(x,y)))
+		cells.resize(SIDE*SIDE)
 		chunks[chunk] = cells
-	return cells[(p.y & 15) * SIDE + (p.x & 15)]
+	# A seam, sight line or shoreline probe often touches only one cell of
+	# a neighbouring chunk. Fill just the requested slots, in any order.
+	var index := (p.y & 15) * SIDE + (p.x & 15)
+	if cells[index] == null:
+		cells[index] = _prototype(terrain(p))
+	return cells[index]
 
 func _spawnable(p: Vector2i) -> bool:
-	if p.length_squared() <= 144 or _safe.has(p) or _clearing.has(p):
-		return false
-	for site: Dictionary in anchors:
-		if p.distance_squared_to(site.p) < (49.0 if site.kind == "town" else 16.0):
+	# Compare squared distances only around settlements. Apart from avoiding
+	# 50+ anchor checks per distant spawn, this prevents 32-bit wraparound.
+	if p.x >= -24 and p.x <= 244 and absi(p.y) <= 24:
+		if p.length_squared() <= 144 or _safe.has(p) or _clearing.has(p):
 			return false
-	if p.x in _road_y and absi(p.y - _road_y[p.x]) < 4:
-		return false
-	return not terrain(p).solid
+		for site: Dictionary in anchors:
+			if p.distance_squared_to(site.p) < (49.0 if site.kind == "town" else 16.0):
+				return false
+		if p.x in _road_y and absi(p.y - _road_y[p.x]) < 4:
+			return false
+	var cell := terrain(p)
+	return not cell.solid and not (frontier and cell.ground == "road" and cell.protected)
 
 func combat_spawns(near: Vector2i) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []

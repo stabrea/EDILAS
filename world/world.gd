@@ -14,8 +14,9 @@ var interior: Rooms
 var _index: Dictionary = {}
 
 func configure(s: State) -> void:
-	if atlas == null or atlas.seed_value != s.seed_value:
-		atlas = Terrain.new(s.seed_value)
+	var layout: int = s.flags.get("world_generation",1)
+	if atlas == null or atlas.seed_value != s.seed_value or atlas.generation != layout:
+		atlas = Terrain.new(s.seed_value,layout>=2,layout>=Terrain.SEEDED_SITES,layout>=Terrain.WILDS)
 	shadow_active = s.mode == "shadow_field"
 	if shadow == null or shadow.seed_value != s.seed_value:
 		shadow = ShadowField.new(s.seed_value)

@@ -8,9 +8,11 @@ const Gear = preload("res://craft/gear.gd")
 const Book = preload("res://craft/book.gd")
 const Build = preload("res://craft/building.gd")
 const Works = preload("res://craft/workshop.gd")
+const Nutrition = preload("res://journey/nutrition.gd")
 const Smith = preload("res://craft/smithy.gd")
 const Home = preload("res://craft/home.gd")
 const Arms = preload("res://combat/catalog.gd")
+const Swimming = preload("res://journey/swimming.gd")
 
 func start(s: State) -> void:
 	if not s.craft.is_empty():
@@ -63,9 +65,27 @@ func rotate(s: State) -> void:
 func undo(s: State) -> bool:
 	return Build.undo(s)
 
-func _categorized(row: Dictionary, category: String) -> Dictionary:
-	row["category"] = category
+func _categorized(row: Dictionary, category: String, item: String, count: int) -> Dictionary:
+	row.category = category
+	row.short_name = Stock.title(Stock.base(item))
+	row.grade = Stock.grade(item)
+	row.amount = count
 	return row
+
+func _pack_suggestion(s: State, id: String) -> String:
+	# Point straight from ingredients to the station and live recipe costs.
+	var idea: String = {"wood":"prospector_pick","iron":"prospector_pick","crystal":"prospector_pick",
+		"herb":"poultice","stone":"axe","carrot":"stew","fish":"camp_fish","meat":"skewer",
+		"hide":"hide_coat","ore":"iron","egg":"omelet","essence":"rune"}.get(id,"")
+	if idea=="":
+		return "Plant and water in a garden before bed." if id=="seed" else ""
+	var recipe: Dictionary = Book.RECIPES[idea]
+	if s.chapter < int(recipe.get("chapter",1)):
+		return ""
+	var parts := PackedStringArray()
+	for cost: Array in recipe.cost:
+		parts.append("%s %d/%d"%[Stock.title(cost[0]),s.count(cost[0]),cost[1]])
+	return "%s  ·  %s\n%s"%[Stock.title(idea),Book.STATIONS[recipe.station],"   ".join(parts)]
 
 func _pack(s: State) -> Dictionary:
 	var rows: Array = []
@@ -78,22 +98,46 @@ func _pack(s: State) -> Dictionary:
 		var id := Stock.base(item)
 		var title := "%s   ×%d" % [Stock.title(item), s.count(item)]
 		if Book.MEALS.has(id):
-			rows.append(_categorized(s.row("page:eat:" + item, title, Works.meal_label(item), id), "Food"))
+			rows.append(_categorized(s.row("page:eat:" + item, title, Works.meal_label(item), id), "Food",item,s.count(item)))
+		elif item == "berry":
+			supplies.append(_categorized(s.row("page:uses:berry",title,"Eat one or see recipes","berry"),"Food",item,s.count(item)))
+		elif item == "apple":
+			supplies.append(_categorized(s.row("page:uses:apple",title,"+6 HP, +16 food, +4 stamina","apple"),"Food",item,s.count(item)))
+		elif item == Swimming.FINS:
+			var wearing := Swimming.equipped(s)
+			var hint := "Equipped · Take off" if wearing else "Wear for faster swimming"
+			gear.append(_categorized(s.row("fins:off" if wearing else "fins:on",title,hint,"fish"),"Gear",item,s.count(item)))
 		elif id == "sword_oil":
-			rows.append(_categorized(s.row("oil", title, Book.TOOLS[id], id), "Materials"))
+			rows.append(_categorized(s.row("oil", title, Book.TOOLS[id], id), "Materials",item,s.count(item)))
 		elif id == "poultice":
-			rows.append(_categorized(s.row("eat:" + item, title, Book.TOOLS[id], id), "Food"))
+			rows.append(_categorized(s.row("eat:" + item, title, Book.TOOLS[id], id), "Food",item,s.count(item)))
 		elif Book.KIT.has(id) or id in Stock.WEAPONS:
 			continue
 		else:
-			supplies.append(_categorized(s.row("page:uses:" + item, title, Book.TOOLS.get(id, "See uses"), id), "Materials"))
+			var supply := _categorized(s.row("page:uses:" + item, title, Book.TOOLS.get(id, "See uses"), id), "Materials",item,s.count(item))
+			var suggestion := _pack_suggestion(s,item)
+			if suggestion!="":
+				supply.description = suggestion
+			supplies.append(supply)
 	for item: Dictionary in Gear.items(s, "bag"):
 		var equipped_id: String = str(s.craft.gear.equipped_weapon) if Gear.base(item.kind) in Gear.WEAPONS else str(s.craft.gear.equipped_armor)
 		var active: bool = item.id == equipped_id
 		var is_armor := Gear.base(item.kind) in Gear.ARMOR
 		var hint := "Remove armor" if active and is_armor else ("Equipped · In hand" if active else "Equip this piece")
 		var command := "gear-unequip:" if active and is_armor else "gear-equip:"
-		gear.append(_categorized(s.row(command + item.id, Gear.label(item), hint, Gear.base(item.kind)), "Gear"))
+		var base := Gear.base(item.kind)
+		var row := _categorized(s.row(command + item.id, Gear.label(item), hint, base), "Gear",item.kind,1)
+		row.equipped = active
+		row.held = active and not is_armor
+		row.condition = item.durability
+		row.trait_name = "" if item.affix=="plain" else str(item.affix).capitalize()
+		if Arms.WEAPONS.has(base):
+			var spec: Dictionary = Arms.WEAPONS[base]
+			row.attributes = "%d base damage  ·  %d stamina" % [spec.base,spec.cost]
+			row.description = spec.detail
+		elif Book.KIT.has(base):
+			row.description = Works.describe(Book.KIT[base])
+		gear.append(row)
 	rows.append_array(gear)
 	rows.append_array(supplies)
 	rows.append(s.row("page:recipes","Recipe book","Craft, cook and brew"))
@@ -107,7 +151,10 @@ func _pack(s: State) -> Dictionary:
 	if not statuses.is_empty():
 		body += "\n" + "    ".join(statuses)
 		rows.push_front(s.row("page:boons", "Active effects", "View bonuses and time remaining"))
-	return {"title":"Pilgrim’s pack", "body":body,"rows":rows,"filters":["All","Food","Gear","Materials"]}
+	return {"title":"Pilgrim’s pack", "body":body,"rows":rows,
+		"pack":{"hand":Stock.title(s.weapon),"armor":Stock.title(equipped),"gold":s.gold,
+			"used":Stock.slots(s.bag),"limit":Stock.CAPACITY,"effects":"    ".join(statuses)},
+		"filters":["All","Food","Gear","Materials"]}
 
 func _boons(s: State) -> Dictionary:
 	var descriptions := PackedStringArray()
@@ -129,6 +176,12 @@ func _uses(s: State, item: String) -> Dictionary:
 	var detail: String = Book.TOOLS.get(item, "Bring this stock to a workshop or a trader.")
 	if item == "seed":
 		detail = "Build a garden, then plant and water before bed. Grow carrots, rosehips or herbs."
+	elif item == "berry":
+		detail = "%d%% full · Keep two berries to make trail mix." % ceili(Nutrition.level(s))
+		rows.push_front(s.row("eat:berry","Eat one berry","+4 HP, +10 food, +3 stamina","berry"))
+	elif item == "apple":
+		detail = "%d%% full · Pick fruit today and keep the tree for tomorrow." % ceili(Nutrition.level(s))
+		rows.push_front(s.row("eat:apple","Eat an apple","+6 HP, +16 food, +4 stamina","apple"))
 	elif item == "carrot":
 		detail = "Cook root stew at a stove or feed a hen at the coop."
 	if rows.is_empty():
@@ -284,7 +337,7 @@ func _recipe(s: State, id: String, requested: Variant) -> Dictionary:
 		if seasoned and rec.station != "stove":
 			continue
 		for batch: int in [1, 3]:
-			if batch > 1 and (id in Stock.WEAPONS or id in Stock.ARMOR or id in ["garden_fork","prospector_pick","waystone"]):
+			if batch > 1 and (id in Stock.WEAPONS or id in Stock.ARMOR or id in ["garden_fork","prospector_pick","waystone",Swimming.FINS]):
 				continue
 			var plan := Works._prepare(s, id, batch, seasoned, requested)
 			var label := "Season" if seasoned else ("Start" if rec.has("time") else "Make")
@@ -334,6 +387,9 @@ func act(s: State, action: String) -> String:
 	var args := action.split(":")
 	match args[0]:
 		"weapons": return "go:combat:gear"
+		"fins":
+			if args.size() == 2 and args[1] in ["on","off"]:
+				Swimming.wear(s,args[1] == "on")
 		"undo": undo(s)
 		"share": Smith.share(s,_requested(args,1),args[3])
 		"oil": Smith.oil(s)
@@ -369,7 +425,8 @@ func act(s: State, action: String) -> String:
 				s.notify("Check the anvil, condition and materials.")
 		"transfer":
 			var key: Variant = Home.HOME_CHEST if args[4] == "home" else _requested(args, 4)
-			Home.transfer(s, key, args[1] == "put", args[2], int(args[3]))
+			if Home.transfer(s, key, args[1] == "put", args[2], int(args[3])) and args[2] == Swimming.FINS and s.count(Swimming.FINS) == 0:
+				s.flags.erase("wearing_fins")
 
 		"eat":
 			if Works.eat(s, args[1], true) and args[1] != "poultice":

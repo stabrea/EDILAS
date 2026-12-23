@@ -8,6 +8,7 @@ const Pressure = preload("res://journey/pressure.gd")
 const Nodes = preload("res://journey/nodes.gd")
 const Fishing = preload("res://journey/fishing.gd")
 const RiverArt = preload("res://journey/river_art.gd")
+const Timber = preload("res://journey/timber.gd")
 const NOTES := [
 	["Haven", "The wards hold. Within the town and on its roads, take a moment to breathe. Silas marks three fishing spots at the millpond."],
 	["Rotwood", "Rain stirs the spores. Harvest a mushroom or herb here to clear 15 exposure. Purify the Grove to quiet the forest."],
@@ -19,6 +20,7 @@ const NOTES := [
 ]
 var _pressure := Pressure.new()
 var _river := RiverArt.new()
+var timber := Timber.new()
 
 func bind(world: World) -> void:
 	_pressure.bind(world)
@@ -146,7 +148,7 @@ func panel(s: State, page: String) -> Dictionary:
 			body += "\n\nAt 100% exposure, " + ["Story mode prevents health loss.", "you lose 2 HP each second.", "you lose 4 HP each second."][s.difficulty]
 			return {"title":"Packing for the wild","body":body, "rows":[s.row("go:craft:bag","Open pack","","bag"),s.row("go:craft:recipes","Browse recipes","","craft"),s.row("back","Back to field guide")]}
 		"gather":
-			return {"title":"Gathering","body":"Your everyday tools travel with you. Carry a prospector’s pick to bring home an extra item per haul.\n\nTrees take 8 stamina and grow back in 3 days. Outcrops take 10 and return in 2 days. Berry bushes take 4 and return in 2 days. Herbs and mushrooms take 3, a catch takes 6. All three return the next day.\n\nA full pack leaves the whole harvest in place.", "rows":[s.row("back","Back to field guide")]}
+			return {"title":"Gathering","body":"Stand beside a trunk and choose Chop tree once. Your field hatchet takes two swings. An equipped axe takes one. Move to stop. A prospector’s pick in your pack adds one item per haul.\n\nTrees take 8 stamina and grow back in 3 days. Outcrops take 10 and return in 2 days. Berry bushes take 4 and return in 2 days. Herbs and mushrooms take 3, a catch takes 6. All three return the next day.\n\nA full pack leaves the whole harvest in place.", "rows":[s.row("back","Back to field guide")]}
 	if page.begins_with("fishnote:"):
 		var id := page.get_slice(":",1)
 		if Fishing.FISH.has(id):

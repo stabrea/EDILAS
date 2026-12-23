@@ -74,7 +74,8 @@ func use(id: String) -> void:
 func journey() -> void:
 	await tap(KEY_ENTER)
 	await pick("slot:2")
-	await pick("begin:0")
+	await tap(KEY_1)
+	await tap(KEY_ENTER)
 	if not expect(app.s != null and app.s.slot==2,"new record"):
 		return
 	await tap(KEY_ESCAPE)

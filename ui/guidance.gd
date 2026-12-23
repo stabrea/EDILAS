@@ -17,7 +17,7 @@ static func cue(s: State, key: Dictionary, gamepad: bool, touch: bool = false) -
 			return _once(s,"return","The bottom door leads outside. Your stove and chest are here whenever you return.")
 	elif s.mode == "field":
 		if s.elapsed < 12.0 and not _seen(s,"wake"):
-			return _once(s,"wake",("On-screen arrows" if touch else ("Left stick" if gamepad else "Arrow keys")) + " to move. Follow the gold arrow. %s opens your map." % key.map)
+			return _once(s,"wake",("Drag the left pad" if touch else ("Left stick" if gamepad else "Arrow keys")) + " to move. Follow the gold arrow. %s opens your map." % key.map)
 		if s.story.get("water",false) and s.story.get("ember",false) and not s.story.clears.has(0):
 			return _once(s,"meal","Cook a stew at the farmhouse or tavern. Eat it for strength or sell it to a guest.")
 		if s.chapter >= 2 and s.region == 0:

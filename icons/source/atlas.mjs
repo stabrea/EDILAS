@@ -1130,3 +1130,17 @@ icon('sunrise_roast',()=>{
   l(moss,17,10,16,8)
   star(12,4,light);t(light,9,16,11,15,15,14,18,13,5,10)
 })
+icon('reed_fins',()=>{
+  // Paired lacquered reed blades with braided heel straps.
+  for(const [x,y] of [[1,2],[10,0]]){
+    p(moss,x+5,y+3,x+10,y+4,x+11,y+8,x+8,y+19,x+5,y+17,x+1,y+17,x+3,y+8)
+    p(sea,x+4,y+8,x+10,y+8,x+7,y+17,x+2,y+16)
+    l(jewel,x+4,y+10,x+3,y+15)
+    l(lime,x+8,y+9,x+6,y+16)
+    p(leather,x+5,y+3,x+9,y+3,x+10,y+7,x+8,y+9,x+4,y+8)
+    l(tan,x+4,y+7,x+6,y+4,x+8,y+4,x+10,y+7)
+    l(wheat,x+4,y+8,x+10,y+9)
+    t(shine,x+6,y+4,x+5,y+8)
+  }
+  star(19,18,glow)
+})

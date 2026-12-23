@@ -10,6 +10,8 @@ const Encounters = preload("res://combat/encounters.gd")
 const FX = preload("res://combat/effects.gd")
 const Techniques = preload("res://combat/techniques.gd")
 const Space = preload("res://combat/space.gd")
+const Swimming = preload("res://journey/swimming.gd")
+const Lessons = preload("res://mark/attunement.gd")
 
 func start(s: State) -> void:
 	s.weapon = "sword"
@@ -20,6 +22,9 @@ func start(s: State) -> void:
 	enter(s)
 
 func enter(s: State) -> void:
+	preload("res://journey/stance.gd").reset(s)
+	if s.has_meta(&"drill_strike"): s.remove_meta(&"drill_strike")
+	if s.has_meta(&"drill_chain"): s.remove_meta(&"drill_chain")
 	s.battle.merge({"mobs":[],"fx":[],"aggro":false,"stream":0.0,"moving":false,
 		"swing":0.0,"swing_total":0.0,"windup":0.0,"windup_total":0.0,"heavy":false,"direction":s.facing,
 		"roll":0.0,"roll_cd":0.0,"roll_dir":s.facing,"immune":0.0,"guard":false,
@@ -233,6 +238,21 @@ func _impact(s: State) -> void:
 	var single: bool = s.weapon in ["staff","gun","wand","crossbow","whip","totem"] or (s.weapon == "bow" and not (b.heavy and Catalog.mastery(s) >= 5))
 	var target: Dictionary = {}
 	var nearest: float = specs.reach
+	if s.mode=="room" and s.place=="academy":
+		var mannequin := Vector2(-4,-2)
+		var reach := mannequin-s.pos
+		if reach.length()<=nearest and (spin or line.dot(reach.normalized())>=float(specs.arc)):
+			s.set_meta(&"drill_strike",s.elapsed)
+			var combo := int(s.get_meta(&"drill_chain",0))
+			combo = (combo+1 if combo<2 else 1) if not b.heavy else (3 if combo==2 else 0)
+			s.set_meta(&"drill_chain",combo%3)
+			FX.add(s,"spark",mannequin,mannequin,FX.SUN,0.22)
+			s.sound("hit")
+			FX.text(s,mannequin,["Light first","Light again","Heavy next","Well struck"][combo],FX.SUN)
+			if combo==3 and s.flags.get("crossing_practice",0)!=s.day:
+				s.flags.crossing_practice=s.day
+				s.award("combat",8)
+				s.notify("Tavi records a clean sequence. +8 combat XP.")
 	for mob: Dictionary in b.mobs:
 		var diff: Vector2 = mob.p - s.pos
 		var distance := diff.length()
@@ -283,6 +303,8 @@ func _impact(s: State) -> void:
 		s.pos = move_safe(s,s.pos,-line * 0.35)
 
 func _imprint(s: State, aim: Vector2) -> void:
+	if Lessons.invoke(s):
+		return
 	var b := s.battle
 	var id: String = s.mark.get("imprint","")
 	if not Catalog.IMPRINTS.has(id):
@@ -373,6 +395,12 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 		Encounters.stream(s,spawns)
 		b.stream = 0.20
 	var move: Vector2 = Vector2(input.get("move",Vector2.ZERO)).limit_length(1.0)
+	var swimming := Swimming.active(s)
+	if swimming:
+		# Keep hands free for strokes. Never buffer a roll or strike for the bank.
+		b.roll = 0.0
+		b.dodge_buffer = 0.0
+		b.attack_buffer = 0.0
 	var aim: Vector2 = input.get("aim",Vector2.ZERO)
 	if b.windup > 0:
 		if not move.is_zero_approx():
@@ -382,17 +410,17 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 			_impact(s)
 	if input.get("switch",false):
 		_next(s)
-	if input.get("heavy",false) or input.get("attack",false):
+	if not swimming and (input.get("heavy",false) or input.get("attack",false)):
 		if b.attack_buffer <= 0:
 			b.heavy_buffer = false
 		b.attack_buffer = 0.15
 		if input.get("heavy",false):
 			b.heavy_buffer = true
-	if input.get("dodge",false):
+	if not swimming and input.get("dodge",false):
 		b.dodge_buffer = 0.20
 	if b.dodge_buffer > 0:
 		_roll(s,move)
-	var guarding: bool = input.get("guard",false) and b.roll <= 0 and b.windup <= 0
+	var guarding: bool = not swimming and input.get("guard",false) and b.roll <= 0 and b.windup <= 0
 	if guarding and s.weapon == "dual":
 		guarding = false
 		_tip(s,"Roll with paired blades")
@@ -406,12 +434,13 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 		s.facing = _direction(s,aim)
 	b.guard = guarding
 	if b.roll <= 0:
-		if input.get("imprint",false) and b.windup <= 0:
+		if not swimming and input.get("imprint",false) and b.windup <= 0:
 			_imprint(s,aim)
 		elif not guarding and b.attack_buffer > 0 and b.swing <= 0 and b.hurt <= 0:
 			_begin(s,aim)
 		if b.swing <= 0 and not guarding and not move.is_zero_approx():
 			s.facing = move.normalized()
+	preload("res://journey/stance.gd").step(s,dt,input)
 	if b.recover <= 0 and b.swing <= 0:
 		var regen := maxf(1.0,22.0 + s.mod("stamina")) * clampf(1.0 + s.mod("haste"),0.4,3.0)
 		regen *= 1.1 if s.companion == "lily" else 1.0
@@ -420,12 +449,17 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 	if b.roll > 0:
 		s.pos = move_safe(s,s.pos,b.roll_dir * dt * 10.25)
 	elif not move.is_zero_approx():
-		var speed := 4.10 * clampf(1.0+s.mod("speed"),0.5,2.0)
+		var speed := Swimming.speed(s) if swimming else 4.10 * clampf(1.0+s.mod("speed"),0.5,2.0)
+		speed *= preload("res://community/stable.gd").pace(s)
+		speed *= preload("res://journey/stance.gd").pace(s)
 		speed *= 0.53 if guarding or b.windup > 0 else 1.0
 		if b.slow > 0:
 			speed *= 0.65
-		s.pos = move_safe(s,s.pos,move * dt * speed)
+		s.pos = Space.move_safe(s,s.pos,move * dt * speed,true)
 	b.moving = not previous.is_equal_approx(s.pos)
+	if b.moving and not swimming and Swimming.active(s):
+		Swimming.entered(s)
+		preload("res://journey/stance.gd").reset(s)
 	_friend(s,dt)
 	Encounters.tick(s,dt)
 
@@ -445,7 +479,7 @@ func panel(s: State, page: String) -> Dictionary:
 			var lore: String = Techniques.TITAN_LORE.get(species,Techniques.TIPS.get(style,""))
 			if species in Catalog.TITANS:
 				lore += "\n\nIts memory reduces damage from this region’s creatures by 16 percentage points."
-			return {"title":species,"body":lore,"rows":[s.row("back","Return to field guide")]}
+			return {"title":species,"body":"Base threat "+Catalog.threat_grade(species)+"  ·  "+lore,"rows":[s.row("back","Return to field guide")]}
 	if page == "guide":
 		for name: String in b.by_kind:
 			var data: Array = Catalog.SPECIES[name]
@@ -455,11 +489,11 @@ func panel(s: State, page: String) -> Dictionary:
 				evidence = "Weak to %s  (+25%%)" % data[3]
 			if count >= 50:
 				evidence += "  ·  Mastered (+10%)"
-			rows.append(s.row("page:entry:" + name,"%s  ·  %d" % [name,count],"%s  ·  %s  ·  Drops %s" % [str(data[1]).capitalize(),evidence,data[4]]))
+			rows.append(s.row("page:entry:" + name,"%s  ·  Threat %s  ·  %d" % [name,Catalog.threat_grade(name),count],"%s  ·  %s  ·  Drops %s" % [str(data[1]).capitalize(),evidence,data[4]]))
 		for region: int in b.lairs:
 			rows.append(s.row("track:"+str(region),Catalog.TITANS[region],"Last trail  %s" % str(b.lairs[region])))
 		rows.append(s.row("back","Return to gear"))
-		return {"title":"Field guide","body":"%d defeated  ·  Retreat beyond your foe’s patrol. A cross marks its next strike. Select an entry for tactics." % b.kills,"rows":rows}
+		return {"title":"Field guide","body":"%d defeated  ·  Threat E to S. Elites rise one grade, sentinels two. A cross marks the next strike. Retreat beyond the patrol. Select a creature for tactics." % b.kills,"rows":rows}
 	for item: String in b.escrow:
 		rows.append(s.row("claim:"+item,"Recover %s  ×%d" % [item,b.escrow[item]],"Kept safe when your pack was full. Collect one at a time."))
 	for id: String in Catalog.WEAPONS:
@@ -478,7 +512,9 @@ func panel(s: State, page: String) -> Dictionary:
 	rows.append(s.row("go:craft:recipes","At the forge","Make new weapons and armor."))
 	var stats := "Hit %d  ·  Heavy %d  ·  Mastery %d/20" % [roundi(Catalog.damage(s)),roundi(Catalog.damage(s,true)),Catalog.mastery(s)]
 	var imprint: String = s.mark.get("imprint","")
-	if Catalog.IMPRINTS.has(imprint):
+	if not Lessons.equipped(s).is_empty():
+		stats += "\n" + Lessons.status(s)
+	elif Catalog.IMPRINTS.has(imprint):
 		var spec: Dictionary = Catalog.IMPRINTS[imprint]
 		stats += "\n%s  ·  %s  %s" % [spec.name,"Ready" if b.imprint_cd <= 0 else "%ds" % ceili(b.imprint_cd),spec.detail]
 	return {"title":"Gear","body":stats,"rows":rows}

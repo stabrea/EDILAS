@@ -3,6 +3,7 @@ extends RefCounted
 ## A dish has one owner. Moving food onto the slate transfers it from the
 ## pack to the inn. Unsold stock stays there until served or reclaimed.
 const State = preload("res://core/state.gd")
+const TableTalk = preload("res://community/table_talk.gd")
 const Notes = preload("res://community/guestbook.gd")
 const Market = preload("res://community/market.gd")
 
@@ -259,7 +260,7 @@ static func panel(s: State, page: String) -> Dictionary:
 		if inn.table >= 0:
 			var person: Array = PATRONS[inn.table]
 			var wait := maxi(0, s.minute - int(inn.seated))
-			var order: String = person[2]
+			var order := TableTalk.order(inn,Notes.GUESTS[inn.table],person[2])
 			if inn.table == 0 and s.flags.get("depths",{}).get("verdict","") != "":
 				order = "Some nights I let myself forget the mines. I just stand up in that tower and count the windows."
 			body += "Serving %s at the %s   ·   Wants %s   ·   Waited %dm\n“%s”" % [person[0], _table_name(int(inn.get("seat_slot",0))).to_lower(), _orders(inn,inn.table), wait, order]
@@ -328,6 +329,8 @@ static func _serve(s: State, item: String) -> bool:
 	var response: String = patron[3] if score >= 80 else ("Good to have something in my belly." if score >= 50 else "Next time I'll pack a lunch.")
 	var signature := _signature(item,inn.table)
 	var award := ""
+	if score >= 80 and item.get_slice("@",0)==patron[1]:
+		response = TableTalk.supper(s,Notes.GUESTS[inn.table],response)
 	if score >= 80 and signature:
 		var dish: Array = SIGNATURES[item.get_slice("@",0)]
 		response = dish[3]
@@ -352,6 +355,9 @@ static func _serve(s: State, item: String) -> bool:
 	if inn.server != "cleaner":
 		inn.dirty += 1
 	_next_table(inn)
+	if inn.table>=0:
+		# The next order replaces inn.note while other guests are seated.
+		s.notify("%s  ·  “%s”" % [str(patron[0]).get_slice(",",0),response])
 	s.award("social", 6)
 	s.sound("coin")
 	return true

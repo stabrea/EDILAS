@@ -1,6 +1,7 @@
 extends RefCounted
 
 const State = preload("res://core/state.gd")
+const TableTalk = preload("res://community/table_talk.gd")
 # Name, loved gift, birthday (28-day year), day and night work.
 const PEOPLE := {
 	"wanderer":["The Wanderer","seed",23,"Drawing a road","Keeping a place"],
@@ -172,7 +173,7 @@ static func story_line(s: State, id: String) -> String:
 		return "The old walls are shining again. I can read my own carving in the dark."
 	return ""
 
-static func line(s: State, id: String) -> String:
+static func priority(s: State, id: String) -> String:
 	var v: Dictionary = s.social
 	var story := story_line(s,id)
 	if story != "" and v.get("heard",{}).get(id,"") != reaction_id(s):
@@ -183,6 +184,16 @@ static func line(s: State, id: String) -> String:
 		return "You remembered the day? I was hoping somebody would."
 	if v.partner == id and s.day % 2 == 0:
 		return PROMISES[id][1 if v.married else 0]
+	return ""
+
+static func line(s: State, id: String) -> String:
+	var v: Dictionary = s.social
+	var special := priority(s,id)
+	if not special.is_empty():
+		return special
+	var supper := TableTalk.line(s,id)
+	if not supper.is_empty():
+		return supper
 	if int(v.bonds[id]) >= 400 and s.day % 3 != 0:
 		return TRUST[id]
 	if s.day % 3 == 0 or s.weather in ["snow","storm"]:

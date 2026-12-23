@@ -98,7 +98,9 @@ func _play() -> void:
 	await _hold(145)
 	await _tap(KEY_ENTER)
 	await _select("slot:1",47)
-	await _select("begin:0",75)
+	await _hold(75)
+	await _tap(KEY_1)
+	await _tap(KEY_ENTER)
 	if not _expect(g.s != null and g.s.slot == 1 and g.s.difficulty == 0,"Start Story"):
 		return
 	print("World ",g.s.seed_value)

@@ -5,6 +5,7 @@ const Techniques = preload("res://combat/techniques.gd")
 const Arsenal = preload("res://combat/arsenal.gd")
 const Catalog = preload("res://combat/catalog.gd")
 const Space = preload("res://combat/space.gd")
+const Ward = preload("res://combat/sanctuary.gd")
 const FX = preload("res://combat/effects.gd")
 
 static func route(s: State) -> String:
@@ -184,7 +185,7 @@ static func _walk(s: State, mob: Dictionary, delta: Vector2) -> void:
 		next = Space.move_safe(s,p,delta.orthogonal() * float(mob.side))
 		if next.is_equal_approx(p):
 			mob.side *= -1
-	if s.mode == "field" and next.length_squared() < 121.0:
+	if Ward.protected_at(s,next):
 		return
 	mob.p = next
 	mob.moving = next != p
@@ -193,6 +194,10 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 	var b := s.battle
 	var p: Vector2 = mob.p
 	var target: Vector2 = mob.target
+	if Ward.protected_at(s,s.pos) or Ward.protected_at(s,p) or mob.get("fleeing",false):
+		Ward.cancel(mob)
+		return
+	var warded := s.mode == "field" and (Ward.inside(p) or Ward.inside(s.pos))
 	var loc := Geometry2D.get_closest_point_to_segment(s.pos,p,target) if mob.line else target
 	var contact: bool = loc.distance_to(s.pos) <= mob.radius
 	for zone: Array in mob.get("zones",[]):
@@ -201,7 +206,9 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 		FX.add(s,"burst",zone[0],zone[0],FX.WOUND,0.25,"",zone[1])
 	contact = contact and Space.visible(s,p,s.pos)
 	if mob.line and mob.root <= 0:
-		mob.p = Space.move_safe(s,p,target - p)
+		var stop := Space.move_safe(s,p,target - p)
+		if not Ward.protected_at(s,stop):
+			mob.p = stop
 	else:
 		FX.add(s,"bolt", p, target, FX.WOUND, 0.14)
 	FX.add(s,"burst",target,p,FX.WOUND,0.21,"",mob.radius)
@@ -232,6 +239,8 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 	if mob.elite == "Berserker":
 		power *= 2.0 - mob.hp / mob.max_hp
 	power *= clampf(1.0 + s.mod("enemy_power"),0.1,8.0)
+	if warded:
+		power *= Ward.ATTACK_SCALE
 	var resistance := s.mod("guard")
 	if b.by_kind.has(Catalog.TITANS[mob.region]):
 		resistance += 0.16
@@ -241,11 +250,11 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 		hit *= 0.18
 		s.sound("block")
 	else:
-		if mob.elite == "Freezing" or mob.role == "rewind":
+		if not warded and (mob.elite == "Freezing" or mob.role == "rewind"):
 			b.slow = 2.0
-		if mob.elite == "Burning":
+		if not warded and mob.elite == "Burning":
 			s.stamina = maxf(0,s.stamina - 12.0)
-		if mob.elite == "Vampiric" or mob.role == "drain":
+		if not warded and (mob.elite == "Vampiric" or mob.role == "drain"):
 			mob.hp = minf(mob.max_hp, mob.hp + hit * 0.5)
 		s.sound("hurt")
 		b.hurt = 0.20
@@ -273,22 +282,26 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 			mob.hp -= ceilf(mob.max_hp * 0.042)
 			mob.venom_tick += 1.0
 			FX.add(s,"spark",mob.p,mob.p,FX.ROOT,0.17)
+	if mob.hp > 0 and Ward.retreat(s,mob,dt):
+		return
 	if mob.stun > 0 or mob.hp <= 0:
 		mob.tell = 0.0
 		return
 	var p: Vector2 = mob.p
 	var dist := p.distance_to(s.pos)
 	var role: String = mob.role
-	var safe: bool = s.mode == "field" and s.pos.length_squared() < 121
+	var safe := Ward.protected_at(s,s.pos)
 	var tether: float = 9.0 if mob.titan else 7.5
 	if safe or s.pos.distance_to(mob.home) > tether or dist > 8.0:
-		mob.active = false
-		mob.tell = 0.0
+		if mob.active or mob.tell > 0:
+			Ward.cancel(mob)
 		if dist < 12.0 and p.distance_squared_to(mob.home) > 0.04:
 			_walk(s,mob,p.direction_to(mob.home) * dt * 1.8)
 		return
 	if not mob.active:
 		var detect := 3.2 if role == "ambush" else 5.2
+		if not mob.titan:
+			detect *= preload("res://journey/stance.gd").notice(s)
 		if not available or dist > detect or not Space.visible(s,p,s.pos):
 			if mob.titan:
 				var patrol: Vector2 = mob.home + Vector2.from_angle(mob.age * 0.33) * 1.8
@@ -312,6 +325,8 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 	var direction := p.direction_to(s.pos)
 	var speed := 2.55 if fast else 1.75
 	speed *= fury * (0.5 if mob.chill > 0.0 else 1.0)
+	if mob.get("warded",false):
+		speed *= 0.5
 	var rage: bool = role == "rage" and mob.hp < mob.max_hp * 0.4
 	if rage:
 		speed *= 1.4
@@ -334,6 +349,8 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 			mob.tell_total = maxf(0.85,mob.tell_total)
 		if s.difficulty == 0:
 			mob.tell_total += 0.35
+		if mob.get("warded",false):
+			mob.tell_total += 0.4
 		mob.tell = mob.tell_total
 		var dx := p.x-s.pos.x - (p.y-s.pos.y if s.mode in ["field", "shadow_field"] else 0.0)
 		s.sound("warning:L" if dx < 0 else "warning:R")

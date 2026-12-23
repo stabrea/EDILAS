@@ -3,6 +3,7 @@ extends "res://mark/rules.gd"
 # A page is a read-only projection. Purchases recheck prerequisites and prices
 # even if a page is stale. Selection and stance switches do not reset cooldowns.
 const Sigil = preload("res://mark/sigil.gd")
+const Lessons = preload("res://mark/attunement.gd")
 const SHOP := {
 	"heal":[5, 10, "Mend", "Restore full health outside battle."],
 	"vigor":[5, 8, "Second wind", "Restore stamina outside battle."],
@@ -19,7 +20,7 @@ const TITLES := {
 	"sheet":"The Mark", "stats":"Shape the Mark", "focus":"Focus three points", "bulk":"Allocate points", "allocate":"Allocate points", "skills":"Practice", "mastery":"Weapon mastery",
 	"career":"Choose a vocation", "daily":"Daily vows", "store":"The Mark store",
 	"affinity":"Affinity", "imprints":"Imprints", "board":"Resolve Board",
-	"pacts":"Pacts", "dawn":"Borrowed dawn", "effects":"Active effects"
+	"pacts":"Pacts", "dawn":"Borrowed dawn", "effects":"Active effects", "lessons":"Field magic"
 }
 const MIN_LEVEL := {"stats":3, "focus":3, "bulk":3, "allocate":3, "career":5, "store":5, "daily":5, "affinity":10, "board":21, "dawn":41}
 
@@ -43,7 +44,7 @@ func _voice(s: State) -> String:
 	return "Your steps have drawn a map of stars."
 
 const PAGE_ICONS := {
-	"page:stats":"mark", "page:skills":"skills", "page:effects":"heart",
+	"page:stats":"mark", "page:skills":"skills", "page:effects":"heart", "page:lessons":"arcane",
 	"page:mastery":"equipment", "page:imprints":"imprint", "page:daily":"daily",
 	"page:career":"merchant", "page:store":"shop", "page:affinity":"essence",
 	"page:dawn":"day", "page:board":"waystone", "page:pacts":"veil_cloak", "go:combat:gear":"sword"
@@ -56,6 +57,7 @@ func _sheet(s: State, rows: Array) -> String:
 		xp += "   ·   2× for %d actions" % s.mark.lesson
 	if s.level >= 3:
 		rows.append(s.row("page:stats", "Attributes   ·   %d unspent" % m.points, "Vitality, strength and four more"))
+	rows.append(s.row("page:lessons","Field magic",Lessons.status(s)))
 	rows.append(s.row("page:effects", "Active effects", "What your choices change"))
 	rows.append(s.row("page:skills", "Practice", "Nine skills grow through use"))
 	if _open(s,"stance",s.weapon) and str(m.stances.get(s.weapon,"")).is_empty():
@@ -66,7 +68,7 @@ func _sheet(s: State, rows: Array) -> String:
 		rows.append(s.row("page:dawn","Borrowed dawn","Used today" if spent else "Refill stamina and recall an Imprint"))
 	if not m.imprints.is_empty():
 		var active: String = "Silent" if pact(s,"silence") else Book.IMPRINTS[m.imprint][0]
-		rows.append(s.row("page:imprints", "Imprints   ·   " + active, "Change your active power"))
+		rows.append(s.row("page:imprints", "Imprints   ·   " + active, "Boss power" if not Lessons.equipped(s).is_empty() else "Change your active power"))
 	if s.level >= 5:
 		var role: String = Book.CAREERS[m.career][0] if m.career != "" else "Choose a vocation"
 		rows.append(s.row("page:career", role, "One calling at a time"))
@@ -225,6 +227,7 @@ func panel(s: State, page: String) -> Dictionary:
 	var body := ""
 	match section:
 		"sheet": body = _sheet(s,rows)
+		"lessons": return Lessons.panel(s)
 		"effects": body = _effects(s,rows)
 		"daily": body = _daily(s,rows)
 		"store": body = _store(s,rows)
@@ -280,6 +283,8 @@ func panel(s: State, page: String) -> Dictionary:
 				rows.append(s.row("attune:" + key,str(a[0]) + ("   ·   active" if m.affinity==key else ""),str(a[1]) + count + "   ·   " + str(a[2])))
 		"imprints":
 			body = "Carry one gift from the gates. Switching keeps the current cooldown."
+			if not Lessons.equipped(s).is_empty():
+				body += " Set your field spell aside in Field magic to use this gift while exploring."
 			for key: String in m.imprints:
 				var spec: Array = Book.IMPRINTS[key]
 				var label := "%s   ·   %d / 3" % [spec[0],1+int(m.get("tempered",{}).get(key,0))]
@@ -460,6 +465,9 @@ func act(s: State, action: String) -> String:
 	var stage := action.get_slice(":",2)
 	var m := s.mark
 	match kind:
+		"lesson":
+			Lessons.choose(s,action)
+			return ""
 		"radiance":
 			if s.level < 41 or m.get("radiance_day",0) == s.day or s.hp<=0 or s.mode=="arena":
 				return ""

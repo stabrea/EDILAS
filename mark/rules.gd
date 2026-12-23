@@ -36,6 +36,8 @@ func new_cycle(s: State) -> void:
 	s.mark.training_left = 0
 	s.mark.last_weapon = ""
 	s.mark.career_day = 0
+	if s.mark.has("field_art"):
+		s.mark.field_art.tithe = 0
 	s.mark.pacts = {}
 	if not str(s.mark.saved_imprint).is_empty():
 		s.mark.imprint = s.mark.saved_imprint

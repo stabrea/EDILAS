@@ -7,6 +7,13 @@ const LABELS := {"up":"▲","left":"◀","down":"▼","right":"▶","switch":"Sw
 const PLACES := {"up":Vector2i(1,0),"left":Vector2i(0,1),"down":Vector2i(1,2),"right":Vector2i(2,1),"switch":Vector2i(0,0),"imprint":Vector2i(1,0),"next":Vector2i(2,0),"guard":Vector2i(0,1),"attack":Vector2i(1,1),"heavy":Vector2i(2,1),"interact":Vector2i(0,2),"dodge":Vector2i(2,2),"pause":Vector2i(1,2)}
 var _rects: Dictionary = {}
 var _touches: Dictionary = {}
+var _movement: Dictionary = {}
+var _second: Dictionary = {}
+var _stick := Vector2.ZERO
+var _reach := 0.0
+const PAD = preload("res://ui/touch_art.gd")
+var _art := PAD.new()
+var _use_icon := "key"
 var _enabled := false
 var _high_contrast := false
 var _build_mode := false
@@ -42,6 +49,10 @@ func button_rect(id: String) -> Rect2:
 
 static func safe_bounds(canvas_size: Vector2) -> Rect2:
 	var bounds := Rect2(Vector2.ZERO,canvas_size)
+	# A desktop window can cross display boundaries. Its clipped monitor
+	# rectangle is not a phone cutout and must never shift the pad over play.
+	if not OS.has_feature("mobile"):
+		return bounds
 	# Godot reports the unobstructed region in screen pixels. Map it to the
 	# current canvas only when it gives a usable intersection with this window.
 	var safe := Rect2(DisplayServer.get_display_safe_area())
@@ -83,14 +94,12 @@ func _process(delta: float) -> void:
 func layout_for(bounds: Rect2, compact: bool = false) -> void:
 	_last_bounds = bounds
 	if compact != _compact:
-		var held: Array = _touches.values()
-		_touches.clear()
-		for id: String in held:
-			_release(id)
+		_clear_fingers()
 		_page = 0
 	_compact = compact
 	if compact:
 		_layout_compact(bounds)
+		_frame_stick()
 		return
 	var reserve := toolbar_side(bounds) + 20.0
 	var side := clampf(minf(bounds.size.x/7.5,(bounds.size.y-reserve)/3.3),40.0,108.0)
@@ -110,6 +119,46 @@ func layout_for(bounds: Rect2, compact: bool = false) -> void:
 		if _mouse_blocks.has(id):
 			_mouse_blocks[id].position = _rects[id].position
 			_mouse_blocks[id].size = _rects[id].size
+	_frame_stick()
+	queue_redraw()
+
+func _frame_stick() -> void:
+	_stick = (button_rect("left").get_center()+button_rect("right").get_center())*0.5
+	_reach = button_rect("right").get_center().x-_stick.x
+
+func _clear_fingers() -> void:
+	var held := _touches.values() + _second.values()
+	_touches.clear()
+	_second.clear()
+	_movement.clear()
+	for id: String in held:
+		_release(id)
+
+func _held(id: String) -> bool:
+	return _touches.values().has(id) or _second.values().has(id)
+
+func _steer(finger: int, point: Vector2) -> void:
+	var offset := point-_stick
+	var axes: Array[String] = []
+	if offset.length() > 0.26*_reach:
+		# Eight sectors, with a small neutral hub. Moving beyond the ring
+		# keeps steering and cannot turn an overshoot into an attack.
+		if absf(offset.x) > absf(offset.y)*0.414214:
+			axes.append("right" if offset.x>0.0 else "left")
+		if absf(offset.y) > absf(offset.x)*0.414214:
+			axes.append("down" if offset.y>0.0 else "up")
+	var prior: Array = [_touches.get(finger,""),_second.get(finger,"")]
+	var first := axes[0] if not axes.is_empty() else ""
+	var extra := axes[1] if axes.size()==2 else ""
+	if _touches.has(finger) and prior==[first,extra]:
+		return
+	for id: String in axes:
+		if not _held(id):
+			_emit_action(id,true)
+	_touches[finger] = first
+	_second[finger] = extra
+	for id: String in prior:
+		_release(id)
 	queue_redraw()
 
 func _layout_compact(bounds: Rect2) -> void:
@@ -139,7 +188,7 @@ func _layout_compact(bounds: Rect2) -> void:
 func _next_page() -> void:
 	# Clear any held actions that will disappear when changing pages.
 	for finger: Variant in _touches.keys():
-		if _touches[finger] not in DIRECTIONS:
+		if not _movement.has(finger) and _touches[finger] not in DIRECTIONS:
 			var id: String = _touches[finger]
 			_touches.erase(finger)
 			_release(id)
@@ -179,10 +228,7 @@ func set_active(value: bool) -> void:
 		reveal_controls()
 	visible = value
 	if not value:
-		var held: Array = _touches.values()
-		_touches.clear()
-		for id: String in held:
-			_release(id)
+		_clear_fingers()
 	queue_redraw()
 
 func _emit_action(id: String, pressed: bool) -> void:
@@ -195,7 +241,7 @@ func _emit_action(id: String, pressed: bool) -> void:
 func _release(id: String) -> void:
 	# A second finger can hold the same button without the first release
 	# cancelling it. The caller removes the current finger first.
-	if id != "" and not _touches.values().has(id):
+	if id != "" and not _held(id):
 		_emit_action(id,false)
 
 func _at(p: Vector2) -> String:
@@ -209,28 +255,42 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenTouch:
 		var e := event as InputEventScreenTouch
-		if e.pressed:
+		if e.pressed and not e.canceled:
 			reveal_controls()
 			var id := _at(e.position)
+			if id in DIRECTIONS or (id=="" and _reach>0.0 and e.position.distance_to(_stick)<1.34*_reach):
+				interaction_started.emit()
+				_movement[e.index] = true
+				_steer(e.index,e.position)
+				get_viewport().set_input_as_handled()
+				return
 			if id != "":
 				interaction_started.emit()
 			if id == "page":
 				_next_page()
 				get_viewport().set_input_as_handled()
 			elif id != "":
-				var first := not _touches.values().has(id)
+				var first := not _held(id)
 				_touches[e.index] = id
 				if first:
 					_emit_action(id,true)
 				get_viewport().set_input_as_handled()
 		elif _touches.has(e.index):
 			var id: String = _touches[e.index]
+			var extra: String = _second.get(e.index,"")
+			_second.erase(e.index)
+			_movement.erase(e.index)
 			_touches.erase(e.index)
 			_release(id)
+			_release(extra)
 			get_viewport().set_input_as_handled()
 		queue_redraw()
 	elif event is InputEventScreenDrag:
 		var e := event as InputEventScreenDrag
+		if _movement.has(e.index):
+			_steer(e.index,e.position)
+			get_viewport().set_input_as_handled()
+			return
 		if _touches.has(e.index):
 			var old: String = _touches[e.index]
 			var next := _at(e.position)
@@ -239,7 +299,7 @@ func _input(event: InputEvent) -> void:
 			if old != next:
 				_touches.erase(e.index)
 				_release(old)
-				var first := not _touches.values().has(next)
+				var first := not _held(next)
 				_touches[e.index] = next
 				if next != "" and first:
 					_emit_action(next,true)
@@ -249,6 +309,27 @@ func _input(event: InputEvent) -> void:
 func set_high_contrast(value: bool) -> void:
 	_high_contrast = value
 	queue_redraw()
+
+func show_context(held: String, focus: String) -> void:
+	var next := "key"
+	match focus:
+		"tree": next = "axe"
+		"fish": next = "fish"
+		"hearth","campfire": next = "campfire"
+		"stove": next = "stew"
+		"exit","shop","home","tavern": next = "door"
+		"well": next = "waystone"
+		"garden","plant": next = "garden_fork"
+		"chest","treasure": next = "chest"
+		"build": next = "build"
+		"ore": next = "prospector_pick"
+		"bush": next = "berry"
+		"npc": next = "book"
+	if _use_icon!=next or _art.weapon!=held:
+		_use_icon = next
+		_art.weapon = held
+		_art.use_icon = next
+		queue_redraw()
 
 func visual_style(pressed: bool) -> Dictionary:
 	# Independent from input hitboxes. High contrast is an explicit accessibility option.
@@ -269,28 +350,11 @@ func visual_style(pressed: bool) -> Dictionary:
 func _draw() -> void:
 	if not _enabled:
 		return
-	var font := get_theme_default_font()
+	var move := Vector2(float(_held("right"))-float(_held("left")),float(_held("down"))-float(_held("up")))
+	_art.stick(self,_stick,_reach,move,visual_style(false),_high_contrast)
 	for id: String in visible_ids():
-		var r := button_rect(id)
-		var style := visual_style(_touches.values().has(id))
-		draw_rect(r,style.fill)
-		# Double outline stays visible on both light and dark terrain.
-		var shadow := Color("#091117d9")
-		shadow.a *= style.outline.a
-		draw_rect(r,shadow,false,style.outline_width + 2.0)
-		draw_rect(r,style.outline,false,style.outline_width)
-		if id in ["up","down","left","right"]:
-			var dir: Vector2 = {"up":Vector2.UP,"down":Vector2.DOWN,"left":Vector2.LEFT,"right":Vector2.RIGHT}[id]
-			var center := r.get_center()
-			var radius := minf(r.size.x,r.size.y)*0.15
-			var heel := center-dir*radius*0.64
-			draw_colored_polygon(PackedVector2Array([center+dir*radius,heel+dir.orthogonal()*radius,heel-dir.orthogonal()*radius]),style.label)
+		if id in DIRECTIONS:
 			continue
 		var text: String = ("More" if _page == 0 else "Back") if id == "page" else ("Undo" if _build_mode and id == "next" else LABELS[id])
-		var font_size := roundi(clampf(r.size.x*(0.30 if _compact else 0.24),16,64 if _compact else 26))
-		# A dark shadow keeps pale lettering readable on bright terrain.
-		var origin := Vector2(r.position.x,r.get_center().y + font_size*0.35)
-		var ink_shadow := Color("#091117")
-		ink_shadow.a = style.label.a
-		draw_string(font,origin + Vector2(1.5,1.5),text,HORIZONTAL_ALIGNMENT_CENTER,r.size.x,font_size,ink_shadow)
-		draw_string(font,origin,text,HORIZONTAL_ALIGNMENT_CENTER,r.size.x,font_size,style.label)
+		var pressed := _held(id)
+		_art.key(self,id,text,button_rect(id),visual_style(pressed),pressed,_compact,_high_contrast)

@@ -97,7 +97,8 @@ func _run() -> void:
 		await _key(KEY_ESCAPE)
 		await _key(KEY_ENTER)
 		await _choose("slot:1")
-		await _choose("begin:0")
+		await _key(KEY_1)
+		await _key(KEY_ENTER)
 		if _check(app.s != null and app.music.score.theme == "town", "Haven score follows new game"):
 			await _key(KEY_ESCAPE)
 			await _key(KEY_ESCAPE)

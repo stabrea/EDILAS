@@ -84,7 +84,14 @@ func _journey() -> void:
 		await _end()
 		return
 	await _click_id("slot:2")
-	await _click_id("begin:1")
+	if not _check(is_instance_valid(g.creator) and g.creator.visible,"3D pilgrim creator"):
+		await _end()
+		return
+	await snap("creator")
+	for button: Button in g.creator.get("rows"):
+		if button.get_meta("id") == "begin:1":
+			await click(button.get_global_rect().get_center())
+			break
 	if not _check(g.s and g.s.slot==2,"second record"):
 		await _end()
 		return

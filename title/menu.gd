@@ -180,7 +180,7 @@ func _draw() -> void:
 	else:
 		var intro_px := Entry.fit(_italic,INTRO,minf(_size*0.233*_factor,(_intro-_rule)*0.54),_logo.size.x)
 		Entry.write(self,_italic,INTRO,Vector2(center.x,_intro),intro_px,Color("#f9e5c4"))
-	var version := "v"+str(ProjectSettings.get_setting("application/config/version",""))
+	var version := "v"+str(ProjectSettings.get_setting_with_override("application/config/version"))
 	var font := get_theme_default_font()
 	var room := _version.x-credits.get_rect().end.x-5.0
 	if room >= 40*_ratio:

@@ -3,6 +3,8 @@ extends Control
 const Vignette = preload("res://story/vignette.gd")
 const Touch = preload("res://ui/touch.gd")
 const CategoryBar = preload("res://ui/category_bar.gd")
+const PackPanel = preload("res://ui/pack_panel.gd")
+const RecordPicker = preload("res://title/record_picker.gd")
 const SettingsPanel = preload("res://ui/settings_panel.gd")
 const SETTINGS_ROUTES := ["root:settings","root:keys","root:keys_keyboard","root:updates"]
 var _settings_group := "Display"
@@ -88,7 +90,7 @@ static func button(label: String, pixels: int, minimal: bool = false) -> Button:
 	return b
 
 func _hint(reading: bool) -> String:
-	if _last in SETTINGS_ROUTES or _last in TITLE_SHEETS:
+	if _last in SETTINGS_ROUTES or _last in TITLE_SHEETS or (_last=="craft:bag" and _source_data.has("pack")):
 		return ""
 	if touch_mode:
 		return "Swipe to read  •  Tap a choice  •  Back to return  •  Paused" if reading else "Tap a choice  •  Swipe to scroll  •  Back to return  •  Paused"
@@ -100,6 +102,8 @@ func set_touch_mode(value: bool) -> void:
 	var old_hint := _default_hint
 	var old_reading := _hint(true)
 	touch_mode = value
+	if is_instance_valid(book) and book is PackPanel:
+		book.set_shortcuts(not touch_mode and not gamepad_mode)
 	_default_hint = _hint(false)
 	if is_instance_valid(footer) and footer.text in [old_hint,old_reading]:
 		footer.text = _hint(_reading)
@@ -108,6 +112,8 @@ func set_gamepad_mode(value: bool) -> void:
 	var old_hint := _default_hint
 	var old_reading := _hint(true)
 	gamepad_mode = value
+	if is_instance_valid(book) and book is PackPanel:
+		book.set_shortcuts(not touch_mode and not gamepad_mode)
 	_default_hint = _hint(false)
 	if is_instance_valid(footer) and footer.text in [old_hint,old_reading]:
 		footer.text = _hint(_reading)
@@ -121,7 +127,7 @@ func setup(art: RefCounted, faces: RefCounted) -> void:
 func _resize() -> void:
 	if not is_instance_valid(book):
 		return
-	if book is SettingsPanel:
+	if book is SettingsPanel or book is PackPanel:
 		book.place(_settings_bounds())
 		return
 	if _last in TITLE_SHEETS:
@@ -146,7 +152,8 @@ func _place_title_sheet() -> void:
 		return
 	var safe := _settings_bounds()
 	var gap := minf(56.0,safe.size.x*0.047)
-	var width := minf(466.0*font_scale,safe.size.x-gap*2.0)
+	var base_width := 466.0 if _last == "root:credits" else 520.0
+	var width := minf(base_width*font_scale,safe.size.x-gap*2.0)
 	var height := safe.size.y*0.90
 	if is_instance_valid(content) and content.is_inside_tree():
 		height = minf(height,book.get_combined_minimum_size().y+content.get_combined_minimum_size().y+6.0)
@@ -231,10 +238,13 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	shade.color = Color("#020c1218") if sheet or route == "eco:fish" or data.get("bank_view",false) or data.get("beside_world",false) or (data.get("settings",false) and not data.get("in_game",false)) else Color("#020c128c")
 	add_child(shade)
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	if route=="craft:bag" and data.has("pack"):
+		_open_pack(data,receipt,chosen,old_scroll,same)
+		return
 	if route in SETTINGS_ROUTES and data.get("settings",false):
 		_open_settings(data,receipt,chosen,old_scroll,same)
 		return
-	book = framed(self,SettingsPanel.INK if sheet else Color("#0c2029ed"))
+	book = framed(self,SettingsPanel.INK if sheet or route=="eco:fish" else Color("#0c2029ed"))
 	_resize()
 	var margin := MarginContainer.new()
 	for edge: String in ["left","right","top","bottom"]:
@@ -247,6 +257,8 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	header.add_theme_constant_override("separation",14)
 	column.add_child(header)
 	var symbol: Texture2D = _art.get_icon({"craft":"craft","combat":"gear","social":"town","mark":"mark","story":"journal","root":"mark","eco":"map"}.get(route.get_slice(":",0),"quest"))
+	if route=="eco:fish":
+		symbol = _art.get_icon("fish")
 	if symbol and not sheet:
 		header.add_child(_texture(symbol,44))
 	var title_pts := maxi(roundi(29*minf(1.35,font_scale)),roundi(11.0*_compact_pixel_ratio))
@@ -259,13 +271,15 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	header.add_child(title)
 	var back_pts := maxi(roundi(16*minf(font_scale,1.6)),roundi(11.0*_compact_pixel_ratio))
 	var back := button("  Back   ×  ",back_pts,true)
-	if sheet:
+	if sheet or route=="eco:fish":
 		back.text = "Back"
 		back.add_theme_stylebox_override("normal",StyleBoxEmpty.new())
 		back.add_theme_color_override("font_color",GOLD)
 		back.custom_minimum_size = Vector2(68,48)
 	if compact:
 		back.custom_minimum_size.y = 48.0*_compact_pixel_ratio
+	if route in ["root:new","root:load","root:branch"]:
+		back.custom_minimum_size = back.custom_minimum_size.max(Vector2.ONE*_record_target())
 	back.name = "Back"
 	back.pressed.connect(_back)
 	header.add_child(back)
@@ -294,6 +308,10 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	content.size_flags_horizontal = SIZE_EXPAND_FILL
 	content.add_theme_constant_override("separation",8)
 	scroll.add_child(content)
+	if data.has("tension"):
+		var reel := preload("res://ui/reel.gd").new()
+		reel.setup(data.tension,font_scale)
+		content.add_child(reel)
 	if data.has("counterweight"):
 		var gauge := preload("res://ui/counterweight.gd").new()
 		gauge.load_value = data.counterweight[0]
@@ -343,13 +361,25 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 		else:
 			flow.free()
 	var current: Button
+	var empty_slots: RecordPicker
+	var portraits := {}
+	if route in ["root:new","root:branch"]:
+		empty_slots = RecordPicker.new()
+		empty_slots.configure(back,font_scale,_record_target())
+		content.add_child(empty_slots)
+	elif route == "root:load":
+		portraits = RecordPicker.portraits(self,data.rows)
 	for entry: Dictionary in data.get("rows",[]):
 		var category := str(entry.get("category",""))
 		if _category_filter != "All" and not category.is_empty() and category != _category_filter:
 			continue
-		var b := _row(entry, rows.size())
+		var tile := empty_slots != null and str(entry.id).begins_with("slot:")
+		var b := _record_tile(entry) if tile else _row(entry,rows.size(),portraits.get(entry.id))
 		rows.append(b)
-		content.add_child(b)
+		if tile:
+			empty_slots.add_child(b)
+		else:
+			content.add_child(b)
 		if entry.id == chosen:
 			current = b
 	if current == null and rows.size() > 0:
@@ -385,10 +415,33 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	if not rows.is_empty():
 		back.focus_neighbor_bottom = back.get_path_to(first_neighbor if categories else rows.front())
 		back.focus_neighbor_top = back.get_path_to(rows.back())
+	if empty_slots:
+		empty_slots.arrange.call_deferred()
 	_setup_focus.call_deferred(_serial,current,old_scroll,same or not chosen.is_empty())
 
 func _settings_bounds() -> Rect2:
 	return Touch.safe_bounds(size) if OS.has_feature("mobile") else Rect2(Vector2.ZERO,size)
+
+func _open_pack(data: Dictionary, receipt: String, chosen: String, offset: int, same: bool) -> void:
+	var panel := PackPanel.new()
+	book = panel
+	add_child(panel)
+	panel.build(data,_art,_category_filter,font_scale,_record_target(),compact,
+		not touch_mode and not gamepad_mode,chosen,_category_focus,_settings_bounds())
+	panel.action.connect(_choose)
+	panel.category.connect(_category_selected)
+	panel.dismissed.connect(_back)
+	_category_filter = panel.tabs.value
+	_category_focus = false
+	scroll = panel.scroll
+	content = panel.grid
+	footer = panel.note
+	_default_hint = ""
+	message(receipt)
+	rows.assign(panel.rows)
+	for b: Button in rows:
+		b.focus_entered.connect(_focused.bind(b.get_meta("id")))
+	_setup_focus.call_deferred(_serial,panel.initial,offset,same)
 
 func _open_settings(data: Dictionary, receipt: String, chosen: String, old_scroll: int, same: bool) -> void:
 	var panel := SettingsPanel.new()
@@ -474,9 +527,32 @@ func _setup_focus(token: int, b: Button, offset: int, reuse: bool) -> void:
 				if footer.text == _default_hint:
 					footer.text = _hint(true)
 
-func _row(entry: Dictionary, index: int) -> Button:
+func _record_target() -> float:
+	var ratio := _compact_pixel_ratio
+	if OS.has_feature("mobile"):
+		ratio = maxf(ratio,size.x/maxf(1.0,DisplayServer.window_get_size().x))
+	return ceilf(48.0*maxf(1.0,ratio))
+
+func _record_tile(entry: Dictionary) -> Button:
+	var b := button("",16)
+	var id: String = entry.id
+	b.set_meta("id",id)
+	b.accessibility_name = entry.label + ", empty"
+	b.accessibility_description = "Create a pilgrim in this record."
+	b.mouse_filter = MOUSE_FILTER_PASS
+	b.size_flags_horizontal = SIZE_EXPAND_FILL
+	b.custom_minimum_size.y = maxf(74*font_scale,_record_target())
+	b.add_theme_stylebox_override("normal",box(Color("#102733"),Color("#42555a"),1))
+	b.add_theme_stylebox_override("hover",box(Color("#1d3a42"),GOLD,1))
+	b.add_theme_stylebox_override("focus",box(Color("#f5c06b0a"),GOLD,2))
+	b.pressed.connect(_choose.bind(id))
+	b.focus_entered.connect(_focused.bind(id))
+	b.draw.connect(RecordPicker.draw_slot.bind(b,"%02d" % int(id.get_slice(":",1)),font_scale))
+	return b
+
+func _row(entry: Dictionary, index: int, portrait: Texture2D = null) -> Button:
 	var b := button("",18)
-	var sheet := _last in TITLE_SHEETS
+	var sheet := _last in TITLE_SHEETS or _last=="eco:fish"
 	if sheet:
 		b.add_theme_stylebox_override("normal",box(Color("#142b35"),Color("#2a4047"),1))
 		b.add_theme_stylebox_override("focus",box(Color.TRANSPARENT,GOLD,1))
@@ -501,19 +577,28 @@ func _row(entry: Dictionary, index: int) -> Button:
 	line.mouse_filter = MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation",12)
 	padding.add_child(line)
-	if index < 9 and not sheet:
+	if index < 9 and (not sheet or (_last=="eco:fish" and not touch_mode and not gamepad_mode)):
 		var hint := ink("%02d" % (index+1),15,GOLD)
 		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		line.add_child(hint)
 	var asset: Texture2D = _art.get_icon(str(entry.get("icon","")))
-	if asset:
+	if portrait:
+		var bust := _texture(portrait,roundi(82*minf(font_scale,1.65)))
+		bust.texture_filter = TEXTURE_FILTER_LINEAR
+		bust.name = "Pilgrim"
+		line.add_child(bust)
+	elif asset:
 		line.add_child(_texture(asset,36))
 	var words := VBoxContainer.new()
 	words.mouse_filter = MOUSE_FILTER_IGNORE
 	words.size_flags_horizontal = SIZE_EXPAND_FILL
 	words.add_theme_constant_override("separation",1)
 	line.add_child(words)
-	words.add_child(_wrap(str(entry.label),18,PEARL))
+	if portrait:
+		words.add_child(_wrap(str(entry.label).to_upper(),14,GOLD))
+		words.add_child(_wrap(str(entry.location),18,PEARL))
+	else:
+		words.add_child(_wrap(str(entry.label),18,PEARL))
 	if entry.get("kind", "") == "slider":
 		var level := HBoxContainer.new()
 		level.mouse_filter = MOUSE_FILTER_PASS
@@ -538,18 +623,21 @@ func _row(entry: Dictionary, index: int) -> Button:
 		b.set_meta("slider",bar)
 		b.accessibility_description = "Volume %d percent. Use left and right to adjust." % roundi(bar.value)
 	if not str(entry.get("detail","")).is_empty():
-		words.add_child(_wrap(str(entry.detail),16,SILVER))
+		words.add_child(_wrap(str(entry.detail),16,Color("#ffad91") if entry.get("risk",false) else SILVER))
 	b.tooltip_text = ""
 	b.accessibility_name = entry.label
 	if entry.get("kind", "") != "slider":
 		b.accessibility_description = str(entry.get("detail",""))
+		if portrait:
+			b.accessibility_description = str(entry.location) + ". " + b.accessibility_description
 	padding.minimum_size_changed.connect(_fit.bind(padding,b))
 	_fit.call_deferred(padding,b)
 	return b
 
 func _fit(padding: MarginContainer,b: Button) -> void:
 	if is_instance_valid(b):
-		b.custom_minimum_size.y = maxf(48.0 * maxf(_compact_pixel_ratio,1.0), padding.get_combined_minimum_size().y)
+		var target := _record_target() if _last in ["root:load","eco:fish"] else 48.0 * maxf(_compact_pixel_ratio,1.0)
+		b.custom_minimum_size.y = maxf(target,padding.get_combined_minimum_size().y)
 
 func _volume_adjusted(value: float, bus: String, amount: Label, row: Button) -> void:
 	amount.text = "%d%%" % roundi(value)
@@ -568,12 +656,17 @@ func _choose(id: String) -> void:
 func message(value: String) -> void:
 	if is_instance_valid(footer):
 		footer.text = value if value else _default_hint
-		if book is SettingsPanel or _last in TITLE_SHEETS:
+		if book is SettingsPanel or book is PackPanel or _last in TITLE_SHEETS or (_last=="eco:fish" and touch_mode):
 			footer.visible = not value.is_empty()
 
 func close() -> void:
 	hide()
 	_clear()
+
+func _active_scroll() -> ScrollContainer:
+	if book is PackPanel and book.commit.has_focus():
+		return book._reader
+	return scroll
 
 func shortcut(event: InputEvent) -> bool:
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
@@ -598,17 +691,27 @@ func shortcut(event: InputEvent) -> bool:
 			else:
 				scroll.scroll_vertical += roundi(scroll.size.y * 0.74)
 			return true
+		if book is PackPanel and focused in rows:
+			book._use_selected()
+			return true
 		if _reading:
 			_reading = false
 			message("")
 	if event is InputEventJoypadButton and event.pressed and event.button_index in [JOY_BUTTON_LEFT_SHOULDER,JOY_BUTTON_RIGHT_SHOULDER]:
-		scroll.scroll_vertical += roundi(scroll.size.y * 0.7) * (-1 if event.button_index == JOY_BUTTON_LEFT_SHOULDER else 1)
+		var active_scroll := _active_scroll()
+		active_scroll.scroll_vertical += roundi(active_scroll.size.y * 0.7) * (-1 if event.button_index == JOY_BUTTON_LEFT_SHOULDER else 1)
 		return true
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("ed_pause"):
 		_back()
 		return true
 	if event is InputEventKey and event.pressed:
 		var n: int = event.keycode - KEY_1
+		if n>=0 and n<9 and _last in ["root:new","root:load","root:branch"]:
+			# Hidden, occupied or empty slots must never shift a number shortcut.
+			var wanted := ("load:" if _last=="root:load" else "slot:") + str(n+1)
+			n = rows.find_custom(func(row: Button) -> bool: return row.get_meta("id","")==wanted)
+			if n<0:
+				return true
 		if n >= 0 and n < mini(9,rows.size()) and not book is SettingsPanel:
 			if not event.echo:
 				var b := rows[n]
@@ -626,6 +729,7 @@ func shortcut(event: InputEvent) -> bool:
 					_choose(id)
 			return true
 		if event.keycode in [KEY_PAGEUP,KEY_PAGEDOWN]:
-			scroll.scroll_vertical += roundi(scroll.size.y*0.75) * (1 if event.keycode == KEY_PAGEDOWN else -1)
+			var active_scroll := _active_scroll()
+			active_scroll.scroll_vertical += roundi(active_scroll.size.y*0.75) * (1 if event.keycode == KEY_PAGEDOWN else -1)
 			return true
 	return false

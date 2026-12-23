@@ -115,4 +115,5 @@ const REGIONS := {
 	"dune_cake": 108,
 	"dusk_fillet": 109,
 	"sunrise_roast": 110,
+	"reed_fins": 111,
 }

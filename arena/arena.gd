@@ -10,6 +10,7 @@ const GROUND := Patterns.GROUND
 const WIDTH := Patterns.WIDTH
 
 var _view: RefCounted
+var _volume: SubViewport
 var _scale: float = 1.0
 var _keys: Dictionary = {}
 
@@ -17,7 +18,32 @@ func set_ui(scale: float, bindings: Dictionary) -> void:
 	_scale = clampf(scale, 1.0, 2.0)
 	_keys = bindings.duplicate()
 
+# The arena retains a single combat clock and collision model in both views.
+# This viewport belongs to the visible stage, not the saved encounter.
+func present_3d(canvas: CanvasItem, s: State, size: Vector2, reduced: bool, enabled: bool = true) -> void:
+	if not enabled or s.arena.is_empty() or size.x < 2 or size.y < 2:
+		_release_volume()
+		return
+	if is_instance_valid(_volume) and (_volume.get_parent() != canvas or _volume.get("encounter") != s.arena.id):
+		_release_volume()
+	if is_instance_valid(_volume) and _volume.is_queued_for_deletion():
+		_volume = null
+	if not is_instance_valid(_volume):
+		_volume = load("res://pilgrimage3d/arena_view.gd").new()
+		canvas.add_child(_volume)
+		_volume.call("configure",s)
+	_volume.call("present",s,size,reduced)
+
+func _release_volume() -> void:
+	if is_instance_valid(_volume):
+		_volume.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_volume.queue_free()
+	_volume = null
+
 func draw(canvas: CanvasItem, s: State, size: Vector2, actors: RefCounted, reduced: bool) -> void:
+	if is_instance_valid(_volume) and _volume.get_parent() == canvas and not _volume.is_queued_for_deletion():
+		_volume.call("composite",canvas,s,size,reduced,_scale,_keys)
+		return
 	if _view == null:
 		_view = load("res://arena/stage.gd").new()
 	_view.draw(canvas, s, size, actors, reduced, _scale, _keys)

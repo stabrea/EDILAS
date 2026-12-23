@@ -12,6 +12,7 @@ const RECIPES := {
 	"trail_mix": {"station":"hand", "cost":[["berry", 2]]},
 	"poultice": {"station":"hand", "cost":[["herb", 2]]},
 	"dagger": {"station":"hand", "cost":[["stone", 2], ["wood", 1]]},
+	"reed_fins": {"station":"hand", "cost":[["wood", 2], ["herb", 1]]},
 	"camp_fish": {"station":"campfire", "cost":[["fish", 1]]},
 	"skewer": {"station":"campfire", "cost":[["meat", 1], ["herb", 1]]},
 	"stew": {"station":"stove", "cost":[["carrot", 1], ["herb", 1]]},
@@ -72,6 +73,7 @@ const KIT := {
 	"veil_cloak":{"armor":3.0, "resistance":0.18, "speed":0.05}
 }
 const TOOLS := {
+	"reed_fins":"Bind two wooden blades with herb fibre. Wear in Pack › Gear for faster swimming.",
 	"coil":"A coiled spring that holds a charge. Fit it to a crossbow or a gun.",
 	"star_metal":"An alloy that keeps a memory of the Void. Forge a scythe or paired blades.",
 	"cloth":"Woven herb fiber. Bind a rune or make sword oil.",

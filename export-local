@@ -65,7 +65,7 @@ def snapshot(src, stage, qa_name):
                 key = "custom_template/" + mode
                 candidate = TEMPLATES.resolve() / template.format(mode=mode)
                 if candidate.is_file():
-                    sections[i] = sections[i].replace(key + '=""', key + "=" + json.dumps(str(candidate)))
+                    sections[i] = sections[i].replace(key + '=""', key + "=" + json.dumps(str(candidate)), 1)
         preset.write_text("[preset.1]".join(sections))
     return {str(p.relative_to(stage)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(stage.rglob("*")) if p.is_file()}

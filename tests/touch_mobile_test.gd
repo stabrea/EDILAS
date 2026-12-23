@@ -118,6 +118,37 @@ func run() -> void:
 	t._input(mover)
 	Input.flush_buffered_events()
 	check(not Input.is_action_pressed("ed_right"), "movement releases normally after mode changes")
+	# Steer through a diagonal, guard with another finger and return to rest.
+	mover.position = t._stick
+	mover.pressed = true
+	t._input(mover)
+	drag.index = mover.index
+	drag.position = t._stick + Vector2(72,-72)
+	t._input(drag)
+	selector.index = 25
+	selector.position = t.button_rect("guard").get_center()
+	t._input(selector)
+	Input.flush_buffered_events()
+	check(Input.is_action_pressed("ed_up") and Input.is_action_pressed("ed_right") and Input.is_action_pressed("ed_guard"),"diagonal plus guard")
+	drag.position = t._stick+Vector2(-82,-82)
+	t._input(drag)
+	Input.flush_buffered_events()
+	check(Input.is_action_pressed("ed_up") and Input.is_action_pressed("ed_left") and not Input.is_action_pressed("ed_right"),"turn across sectors")
+	drag.position = t._stick
+	t._input(drag)
+	Input.flush_buffered_events()
+	check(not Input.is_action_pressed("ed_up") and not Input.is_action_pressed("ed_left") and Input.is_action_pressed("ed_guard"),"neutral does not release guard")
+	drag.position = t.button_rect("attack").get_center()
+	t._input(drag)
+	Input.flush_buffered_events()
+	check(not Input.is_action_pressed("ed_attack") and Input.is_action_pressed("ed_right"),"overshoot cannot attack")
+	mover.canceled = true
+	t._input(mover)
+	Input.flush_buffered_events()
+	check(not Input.is_action_pressed("ed_right") and Input.is_action_pressed("ed_guard"),"cancel movement")
+	t.set_active(false)
+	Input.flush_buffered_events()
+	check(not Input.is_action_pressed("ed_guard") and t._second.is_empty(),"stop all axes on menu")
 	print("touch mobile: %d checks" % checks)
 	t.queue_free()
 	quit(1 if failures else 0)

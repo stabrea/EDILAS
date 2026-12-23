@@ -3,12 +3,18 @@ config_version=5
 
 [application]
 config/name="EDILAS"
-config/version="1.0.1"
+config/version="1.1.0"
 config/icon="res://icons/emblem.png"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.027451, 0.070588, 0.117647, 1)
+boot_splash/minimum_display_time=0
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
 config/use_custom_user_dir=true
 config/custom_user_dir_name="EDILAS_Pilgrimage_G4_1218"
+config/custom_user_dir_name.edilas_preview="EDILAS_Preview_3D"
+config/name.edilas_preview="EDILAS Preview"
+config/version.edilas_preview="1.0.1-preview"
 
 [display]
 window/size/viewport_width=1280

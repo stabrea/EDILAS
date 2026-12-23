@@ -34,7 +34,39 @@ CASES.append("tests/title_menu_test")
 CASES.append("tests/settings_panel_test")
 CASES.append("tests/settings_logic_test")
 CASES.append("tests/control_bindings_test")
+CASES.append("tests/play_store_updates_test")
+CASES.append("tests/boot_splash_test")
+CASES += ["ui/creator_test","pilgrimage3d/ground_test","pilgrimage3d/fx_test","pilgrimage3d/dungeon_test"]
+CASES += ["pilgrimage3d/figure_test","pilgrimage3d/world_view_test"]
+CASES.append("pilgrimage3d/hero_test")
+CASES.append("tests/creator_path_test")
+CASES.append("tests/lazy_terrain_test")
+CASES += ["tests/monster_finish_test","tests/blade_light_test"]
+CASES += ["tests/arena_finish_test","tests/equipment_finish_test","tests/strike_pose_test",
+          "tests/field_stroke_test","tests/aftershock_test","tests/drape_test"]
+CASES += ["tests/enemy_grade_test","tests/skyline_power_test"]
+CASES.append("tests/preview_safety_test")
+CASES.append("tests/tavern_life_test")
+CASES += ["tests/record_display_test","tests/shoal_test"]
+CASES += ["tests/appearance_test", "tests/nutrition_test", "tests/vitals_test",
+          "tests/timber_test", "tests/swimming_test", "tests/sanctuary_test",
+          "tests/frontier_test", "tests/resident_lore_test", "tests/arena3d_test"]
 CASES.append("tests/haven_readability_test")
+CASES.append("tests/exertion_test")
+CASES.append("tests/crossings_test")
+CASES += ["tests/contact_test","tests/relay_board_test","tests/lan_test","tests/link_panel_test"]
+CASES += ["tests/party_test","tests/academy_art_test"]
+CASES += ["tests/bath_test","tests/clinic_art_test"]
+CASES += ["tests/skyline_test","tests/world_tree_test","tests/beast_market_test",
+          "tests/starport_test","tests/hours_palace_test","tests/clinic_test",
+          "tests/wayglass_test","tests/school_test","tests/science_test","tests/couch_test",
+          "tests/stance_test"]
+CASES += ["tests/covenant_test","tests/household_test","tests/orchard_test","tests/pantry_test",
+          "tests/stable_test","tests/waterworks_test","tests/wilds_test"]
+CASES += ["tests/homelife_test","tests/seeded_towns_test","tests/attunement_test"]
+CASES += ["tests/building_details_test","tests/relief_test","tests/village_work_test",
+          "tests/mine_art_test","tests/haul_test","tests/tavern_stories_test",
+          "tests/pack_design_test","tests/kitchen_visual_test","tests/biome_life_test"]
 
 def ignore(directory, names):
     return [name for name in names if name in IGNORED or (Path(directory)/name).is_symlink()

@@ -126,11 +126,11 @@ static func panel(s: State) -> Dictionary:
 	if cast.species == "":
 		var deep := _species(s,cast.p,true)
 		return {
-			"title":"The first cast",
-			"body":"Cast from the bank. Read each pull before you reel. Landing costs 6 stamina.",
+			"title":"Cast a line",
+			"body":"Choose a ripple. Landing costs 6 stamina.",
 			"rows":[
-				s.row("line:short"+token, "Cast by the reeds", "Quick catch   ·   1 fish before tool bonuses", "fish"),
-				s.row("line:deep"+token, "Reach the deep water", FISH[deep][1], "fish"),
+				s.row("line:short"+token, "By the reeds", "Trout  ·  Short cast", "fish"),
+				s.row("line:deep"+token, "Deep water", FISH[deep][0]+"  ·  Long cast", "fish"),
 				s.row("close", "Leave the bank")
 			]
 		}
@@ -139,8 +139,8 @@ static func panel(s: State) -> Dictionary:
 	if cast.progress >= goal:
 		return {"title":title, "body":"Still in the landing net. Make room, then return before dawn. Casting at a new pool releases this fish.", "rows":[s.row("line:land"+token,"Bring it in"),s.row("close","Leave it in the net")]}
 	var delta := _pull(s,cast)
-	var pull := "still" if delta == 0 else ("swimming away" if delta > 0 else "turning towards you")
-	var body := "Tension %d/8   ·   Catch %d/%d\nFish %s (%+d). Keep the line between 1 and 7." % [cast.line,cast.progress,goal,pull,delta]
+	var pull := "Holding steady" if delta==0 else ("Pulling away" if delta>0 else "Swimming closer")
+	var body := "%s (%+d)  ·  Stay between 1 and 7." % [pull,delta]
 	var rows: Array[Dictionary] = []
 	for cmd: String in ACTIONS:
 		var move: Array = ACTIONS[cmd]
@@ -149,9 +149,11 @@ static func panel(s: State) -> Dictionary:
 		if not valid and s.difficulty == 0:
 			continue
 		var outcome := "+%d progress" % move[2] if valid else "Fish escapes"
-		rows.append(s.row("line:"+cmd+token, move[0], "Line becomes %d   ·   %s" % [tension,outcome], "fish"))
-	rows.append(s.row("close","Set down the rod","Resume here before dawn. Casting elsewhere releases this fish."))
-	return {"title":title, "body":body, "rows":rows}
+		var row := s.row("line:"+cmd+token, move[0], "Line %d  ·  %s" % [tension,outcome])
+		row.risk = not valid
+		rows.append(row)
+	rows.append(s.row("close","Set down the rod","Return here before dawn to resume."))
+	return {"title":title,"body":body,"rows":rows,"tension":[cast.line,cast.progress,goal]}
 
 static func log_panel(s: State) -> Dictionary:
 	var rows: Array[Dictionary] = []

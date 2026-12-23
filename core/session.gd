@@ -15,7 +15,17 @@ const Ecology = preload("res://journey/ecology.gd")
 const Beyond = preload("res://beyond/beyond.gd")
 const Body = preload("res://combat/space.gd")
 const Kitchen = preload("res://kitchen/kitchen.gd")
+const Nutrition = preload("res://journey/nutrition.gd")
 const Mines = preload("res://depths/mines.gd")
+const Covenant = preload("res://story/covenant.gd")
+const Crossings = preload("res://world/crossings.gd")
+const Clinic = preload("res://community/clinic.gd")
+const Bath = preload("res://journey/bath.gd")
+const Watch = preload("res://journey/contact.gd")
+const Party = preload("res://community/party.gd")
+const Orchard = preload("res://journey/orchard.gd")
+const Wilds = preload("res://journey/wilds.gd")
+const Paddock = preload("res://community/stable.gd")
 const REGIONS := ["Haven", "Rotwood", "Ashlands", "Drowned Depths", "Bone Wastes", "Void", "EDILAS"]
 const ITEMS := {"tree":"Cut timber", "ore":"Mine outcrop", "bush":"Pick berries", "fish":"Cast a line", "herb":"Gather herbs", "mushroom":"Pick mushrooms"}
 const SAFETY := 2.4
@@ -35,15 +45,32 @@ var puzzle := Puzzles.new()
 var beyond := Beyond.new()
 var mines := Mines.new()
 var kitchen := Kitchen.new()
+var household := preload("res://community/household.gd").new()
+var party := Party.new()
+var stable := Paddock.new()
+var pantry := preload("res://craft/pantry.gd").new()
+var water := preload("res://journey/waterworks.gd").new()
+var covenant := Covenant.new()
 var modules: Dictionary = {"kitchen":kitchen, "mines":mines, "story":story, "craft":craft, "social":social, "combat":combat, "mark":mark, "eco":eco, "puzzle":puzzle, "beyond":beyond}
 var _tile_at := Vector2i.MAX
 var _encounters: Array[Vector2i] = []
 var _seen_cell := Vector2i.MAX
 
+func _init() -> void:
+	modules.merge({"water":water,"stable":stable,"family":household,"pantry":pantry,"covenant":covenant})
+	modules["school"] = preload("res://community/school.gd").new()
+	modules["science"] = preload("res://community/science.gd").new()
+	modules["expedition"] = Crossings.new()
+	modules["bath"] = Bath.new()
+	modules["clinic"] = Clinic.new()
+	modules["party"] = party
+	modules["posts"] = preload("res://community/relay_board.gd").new()
+
 func begin(slot: int, world_seed: int, difficulty: int, previous: State = null) -> void:
 	s = State.new()
 	# New journeys opt in; pre-variant saves keep their original shrine rules.
 	s.flags["mine_ruleset"] = 1
+	s.flags["world_generation"] = World.Terrain.WILDS
 	s.seed_value = world_seed
 	s.slot = slot
 	s.difficulty = difficulty
@@ -95,7 +122,8 @@ func _bind() -> void:
 	s.mod_fn = bonus
 
 func bonus(state: State, key: String) -> float:
-	return mark.bonus(state, key) + craft.bonus(state, key) + social.bonus(state, key) + beyond.bonus(state, key) + mines.bonus(state, key)
+	var food := Nutrition.stamina_bonus(state) if key=="stamina" else 0.0
+	return food + mark.bonus(state, key) + craft.bonus(state, key) + social.bonus(state, key) + beyond.bonus(state, key) + mines.bonus(state, key) + Covenant.bonus(state,key) + Clinic.bonus(state,key)
 
 func _reset_cache() -> void:
 	_tile_at = Vector2i.MAX
@@ -118,7 +146,7 @@ func blocked(p: Vector2i) -> bool:
 
 func near(id: String) -> bool:
 	for a: Dictionary in world.anchors:
-		if a.kind == "npc" and a.id == s.companion:
+		if a.kind == "npc" and (a.id == s.companion or a.id == Party.second_id(s)):
 			continue
 		if (a.id == id or a.kind == id) and s.pos.distance_to(Vector2(a.p)) <= SAFETY:
 			return true
@@ -136,6 +164,12 @@ func _chart() -> void:
 		return
 	var visited: Dictionary = shadow_data().visited if s.mode == "shadow_field" else s.visited
 	var p := Vector2i(s.pos.round())
+	if s.mode == "field":
+		var site := world.tile(p)
+		if site.has("landmark_id") and site.landmark_id not in visited:
+			visited[site.landmark_id] = true
+			s.notify("Discovered  ·  " + str(site.landmark))
+			s.sound("quest")
 	var coarse := Vector2i(floori(p.x / 4.0), floori(p.y / 4.0))
 	if coarse != _seen_cell:
 		_seen_cell = coarse
@@ -173,11 +207,19 @@ func step(delta: float, command: Dictionary) -> String:
 			_chart()
 		_encounters = world.combat_spawns(cell)
 	combat.tick(s, delta, _encounters, command)
+	party.tick(s,delta)
 	preload("res://community/refuges.gd").tick(s, delta)
 	craft.tick(s, delta)
+	Nutrition.tick(s, delta)
 	eco.tick(s, delta)
+	Wilds.tick(s,delta)
+	Clinic.tick(s,delta)
+	Watch.tick(s)
 	beyond.tick(s, delta)
 	if s.hp <= 0.0 and not mark.rescue(s):
+		if Covenant.reclaim(s):
+			checkpoint.emit()
+			return ""
 		return fall()
 	return ""
 
@@ -188,7 +230,10 @@ func advance(minutes: int) -> void:
 		s.day += 1
 		eco.day(s)
 		craft.day(s)
+		pantry.day(s)
 		social.day(s)
+		household.day(s)
+		Paddock.day(s)
 		mark.day(s)
 	world.schedule(s)
 	story.whispers(s)
@@ -197,6 +242,7 @@ func rest() -> void:
 	advance(1440 - s.minute + 420 if s.minute >= 420 else 420 - s.minute)
 	eco.rest(s)
 	craft.rest(s)
+	Nutrition.rest(s)
 	beyond.slept(s)
 	s.hp = s.max_hp
 	s.stamina = s.max_stamina
@@ -205,9 +251,11 @@ func rest() -> void:
 	checkpoint.emit()
 
 func fall() -> String:
+	Clinic.fallen(s)
 	var cost := mini(50, int(s.gold * [0.0,0.05,0.1][s.difficulty]))
 	s.gold -= cost
 	s.flags["loss"] = cost
+	party.death(s)
 	social.death(s)
 	eco.rest(s)
 	s.hp = s.max_hp
@@ -224,7 +272,7 @@ func move_to(mode: String, id: String, region: int, floor_no: int = 1, at: Vecto
 	s.floor_no = floor_no
 	world.configure(s)
 	s.pos = world.spawn() if not at.is_finite() else at
-	if not Body.fits(s, s.pos):
+	if not Body.fits(s, s.pos, mode == "field"):
 		s.pos = safe_point(s.pos)
 	s.facing = Vector2(1,0)
 	_reset_cache()
@@ -258,6 +306,24 @@ func enter_shadow_world() -> void:
 	s.notify("The reflected roads cross here. The gate behind you leads home.")
 	checkpoint.emit()
 
+func cross(id: String) -> bool:
+	if not Crossings.PLACES.has(id) or not Crossings.can_depart(s):
+		return false
+	s.travel.outside=s.pos
+	s.travel.origin=s.region
+	advance(20)
+	move_to("room",id,0)
+	s.visited["crossing_"+id]=true
+	checkpoint.emit()
+	return true
+
+func back_room() -> bool:
+	if s.mode!="room" or s.place!="home" or not (s.near("washdoor") or s.near("bed") or s.near("hearth")):
+		return false
+	move_to("room","bathhouse",0)
+	checkpoint.emit()
+	return true
+
 func enter(id: String) -> void:
 	var a: Dictionary = world.lookup(id)
 	if a.is_empty() or a.region > s.unlocked or s.mode != "field":
@@ -280,6 +346,10 @@ func descend(n: int) -> void:
 	checkpoint.emit()
 
 func leave() -> void:
+	if s.mode=="room" and s.place=="bathhouse":
+		move_to("room","home",0,1,Vector2(-5,-1))
+		checkpoint.emit()
+		return
 	if s.mode == "shadow_field":
 		var frame: Dictionary = shadow_data().get("return", {})
 		move_to("field", "", int(frame.get("region",5)), 1, frame.get("pos",Vector2.ZERO))
@@ -307,6 +377,7 @@ func warp(id: String) -> void:
 	checkpoint.emit()
 
 func fight(id: String, rematch: bool = false) -> void:
+	preload("res://journey/stance.gd").reset(s)
 	if s.mode == "arena":
 		return
 	s.travel["encounter"] = {"mode":s.mode, "place":s.place, "region":s.region, "pos":s.pos, "floor":s.floor_no, "again":rematch, "boss":id, "hp":s.hp, "energy":s.stamina}
@@ -409,11 +480,20 @@ func treasure() -> void:
 	s.notify(("Cache  ·  %d crystal, 2 herbs, a poultice and 15 gold" % (s.region+1)) + MineSupplies.note(s))
 
 func interact(a: Dictionary) -> String:
+	if Watch.in_reach(s) and Watch.interact(s):
+		checkpoint.emit()
+		return ""
 	if a.is_empty() or s.pos.distance_to(Vector2(a.p)) > 2.5:
 		s.notify("Move closer to interact.")
 		return ""
 	var id: String = a.id
 	var kind: String = a.kind
+	if kind=="district":
+		return Crossings.station(s,id)
+	if kind=="fruit" and id=="apple":
+		return Orchard.pluck(s,a.p)
+	if kind=="stable" and Paddock.near_yard(s):
+		return "go:stable:yard"
 	if kind == "mine_station":
 		var station: Dictionary = world.lookup(id)
 		if station.is_empty() or station.get("kind") != kind or station.get("p") != a.get("p"):
@@ -442,6 +522,10 @@ func interact(a: Dictionary) -> String:
 	if id == "dungeon0" and s.unlocked > 0:
 		return "go:mines:lift"
 	match kind:
+		"washdoor":
+			back_room()
+			return ""
+		"well": return "go:water:well" if s.story.get("water",false) else ""
 		"ledger": return mines.inspect(s,a)
 		"npc": return social.talk(s,id)
 		"room": enter(id)
@@ -466,8 +550,10 @@ func interact(a: Dictionary) -> String:
 
 func candidates() -> Array[Dictionary]:
 	var targets: Array[Dictionary] = []
+	if Paddock.near_yard(s):
+		targets.append({"kind":"stable","id":"stable","name":"Penny’s paddock","p":Paddock.YARD})
 	for a: Dictionary in world.anchors:
-		if a.kind == "npc" and a.id == s.companion:
+		if a.kind == "npc" and (a.id == s.companion or a.id == Party.second_id(s)):
 			continue
 		if s.pos.distance_squared_to(Vector2(a.p)) <= SAFETY * SAFETY:
 			targets.append(a)
@@ -485,10 +571,12 @@ func candidates() -> Array[Dictionary]:
 				targets.append({"id":id, "kind":"block", "p":p, "name":id.capitalize()})
 			var item: String = world.tile(p).object
 			if ITEMS.has(item) and not eco.depleted(s,p):
+				if item=="tree" and Orchard.ripe(s,p):
+					targets.append({"id":"apple","kind":"fruit","p":p,"name":"Pick apples"})
 				targets.append({"id":item,"kind":"resource","p":p,"name":ITEMS[item]})
 	targets.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _priority(a) < _priority(b))
 	return targets
 
 func _priority(a: Dictionary) -> float:
 	var d := Vector2(a.p) - s.pos
-	return d.length() - 0.28 * s.facing.dot(d.normalized()) - (0.95 if a.kind in ["room","town"] else 0.0)
+	return d.length() - 0.28 * s.facing.dot(d.normalized()) - (0.95 if a.kind in ["room","town"] else 0.04 if a.kind=="fruit" else 0.0)

@@ -14,6 +14,19 @@ const NODES := {
 	"fish":[6, 1, "fishing", "fish"]
 }
 const REACH := 2.5
+const HAUL := &"harvest_visuals"
+
+# The receipt is strictly transient. The transaction has already succeeded,
+# so closing the game before the animation ends cannot cost or duplicate loot.
+static func receipt(s: State, p: Vector2i, source: String, goods: Dictionary) -> void:
+	if source=="fish":
+		return # The fishing rod already lifts the catch.
+	var events: Array = s.get_meta(HAUL,[])
+	if events.size()>=3:
+		events.pop_front()
+	events.append({"p":p,"kind":source,"items":goods.duplicate(),"time":s.elapsed,
+		"mode":s.mode,"place":s.place,"floor":s.floor_no,"day":s.day})
+	s.set_meta(HAUL,events)
 
 static func key(s: State, p: Vector2i) -> Variant:
 	if s.mode == "field":
@@ -129,6 +142,7 @@ static func collect(s: State, p: Vector2i, id: String, loot: Dictionary, xp: int
 	store(s)[key(s,p)] = s.day + int(rule[1])
 	s.stamina -= float(rule[0])
 	s.flags.gather_at = s.elapsed
+	receipt(s,p,id,loot)
 	s.sound(rule[3])
 	var parts := PackedStringArray()
 	for item: String in loot:

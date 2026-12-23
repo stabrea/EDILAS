@@ -19,7 +19,7 @@ func _start() -> void:
 		if game.stack.is_empty() or game.stack.back() != expected:
 			_finish("Expected "+expected+" on screen")
 			return
-		await _press(KEY_2 if expected == "root:journey" else KEY_1)
+		await _press(KEY_ENTER if expected == "root:journey" else KEY_1)
 	if game.paused():
 		_finish("Intro failed to close")
 		return

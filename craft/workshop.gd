@@ -5,6 +5,7 @@ const Book = preload("res://craft/book.gd")
 const Stock = preload("res://craft/stock.gd")
 const Gear = preload("res://craft/gear.gd")
 const Build = preload("res://craft/building.gd")
+const Nutrition = preload("res://journey/nutrition.gd")
 const TOWN_FURNACE := Vector2i(7, -1)
 const BAR := "tavern:brew"
 
@@ -265,20 +266,18 @@ static func describe(values: Dictionary) -> String:
 	return ", ".join(phrases)
 
 static func meal_info(item: String) -> Dictionary:
-	var dish: Array = Book.MEALS[Stock.base(item)]
-	var factor: float = Stock.POWER[Stock.grade(item)]
-	var effects: Dictionary = dish[5].duplicate()
-	for key: String in effects:
-		var boost := float(effects[key]) * factor
-		effects[key] = minf(boost, 0.8) if key == "resistance" else roundf(boost)
-	return {"name":dish[0], "role":dish[1], "hp":roundi(dish[2]*factor), "stamina":roundi(dish[3]*factor),
-		"left":float(dish[4]), "effects":effects, "item":item}
+	return Nutrition.meal_info(item)
 
 static func meal_label(item: String) -> String:
 	var dish := meal_info(item)
-	return "%s · +%d HP, +%d stamina · %s for %ds" % [dish.role, dish.hp, dish.stamina, describe(dish.effects), dish.left]
+	return "%s · +%d HP, +%d food, +%d stamina · %s for %ds" % [dish.role, dish.hp, Nutrition.nourishment(item), dish.stamina, describe(dish.effects), dish.left]
 
 static func eat(s: State, item: String, confirmed: bool) -> bool:
+	if item in ["berry","apple"]:
+		if s.count(item)<=0:
+			s.notify("No apples left in your pack." if item=="apple" else "No berries left in your pack.")
+			return false
+		return Nutrition.eat(s,item,confirmed)
 	var base := Stock.base(item)
 	if s.count(item) <= 0 or (base != "poultice" and not Book.MEALS.has(base)):
 		s.notify("That item is no longer in your pack.")
@@ -293,17 +292,7 @@ static func eat(s: State, item: String, confirmed: bool) -> bool:
 		s.sound("heal")
 		s.notify("Bound your wounds.")
 		return true
-	var dish := meal_info(item)
-	if s.craft.buffs.has(dish.role) and not confirmed:
-		return false
-	if not s.trade({item:1}, {}):
-		return false
-	s.hp = minf(s.max_hp, s.hp + float(dish.hp))
-	s.stamina = minf(s.max_stamina, s.stamina + float(dish.stamina))
-	s.craft.buffs[dish.role] = dish
-	s.sound("eat")
-	s.notify("%s · %s for %ds" % [dish.name, describe(dish.effects), dish.left])
-	return true
+	return Nutrition.eat(s,item,confirmed)
 
 static func bonus(s: State, key: String) -> float:
 	if s.craft.is_empty():

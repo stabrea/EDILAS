@@ -2,7 +2,9 @@ extends RefCounted
 
 const Stock = preload("res://craft/stock.gd")
 const State = preload("res://core/state.gd")
+const TableTalk = preload("res://community/table_talk.gd")
 const Voices = preload("res://community/voices.gd")
+const Memories = preload("res://community/memories.gd")
 const Market = preload("res://community/market.gd")
 const Guestbook = preload("res://community/guestbook.gd")
 const Tavern = preload("res://community/tavern.gd")
@@ -96,6 +98,8 @@ func talk(s: State, id: String) -> String:
 	if reaction != "" and Voices.story_line(s,id) != "" and s.social.heard.get(id,"") != reaction:
 		s.social.story_day[id] = s.day
 		s.social.heard[id] = reaction
+	if Voices.priority(s,id).is_empty():
+		TableTalk.greet(s,id)
 	s.sound("talk")
 	return ("go:social:companion:" if id == s.companion else "go:social:npc:") + id
 
@@ -189,6 +193,9 @@ func _npc(s: State, id: String, card: bool) -> Dictionary:
 				rows.append(s.row("page:gardening","Ask about planting"))
 			"garrett":
 				rows.append(s.row("go:craft:recipes","Compare patterns"))
+		if id in ["eldric","elena"] and s.near(id):
+			rows.append(s.row("go:mark:lessons","Study the Mark","Learn a field spell","mark"))
+		Memories.add_topics(s,id,rows)
 		if points >= 100:
 			rows.append(s.row("page:errand:" + id,quest[0], "Remember" if v.done.has(id) else "Personal request"))
 		if v.gift.get(id,0) != s.day and points < (1200 if v.married and v.partner == id else (1100 if v.partner == id else 1000)):
@@ -295,6 +302,12 @@ func _repair(s: State) -> Dictionary:
 func panel(s: State, page: String) -> Dictionary:
 	var p := page.split(":")
 	match p[0]:
+		"memory":
+			if p.size()==3 and Voices.PEOPLE.has(p[1]) and _together(s,p[1]):
+				var scene := Memories.panel(s,p[1],p[2])
+				if not scene.is_empty():
+					return scene
+			return _roster(s)
 		"town":
 			return _town(s)
 		"friends":
@@ -321,6 +334,10 @@ func panel(s: State, page: String) -> Dictionary:
 			return Guestbook.panel(s,page)
 		"tavern","list","take","star","hire","books","pennants","pennant":
 			var service := Tavern.panel(s,page if p[0] == "pennant" else p[0])
+			if page == "tavern" and s.social.inn.table < 0:
+				var line := Memories.inn_line(s)
+				if line != "":
+					service.body += "\n"+line
 			if page == "tavern" and _together(s,"wanderer"):
 				service.rows.append(s.row("speak:wanderer", "Join the Wanderer", "A place by the window"))
 			return service
@@ -436,6 +453,15 @@ func _personal(s: State, p: PackedStringArray) -> String:
 func act(s: State, action: String) -> String:
 	var p := action.split(":")
 	match p[0]:
+		"remember":
+			if p.size()==4 and Voices.PEOPLE.has(p[1]) and _together(s,p[1]) and Memories.choose(s,p[1],p[2],p[3]):
+				if p[1] == p[2]:
+					reward(s,p[1],15)
+				elif p[3] == "private":
+					reward(s,p[2],30)
+				s.sound("talk")
+				return "page:memory:%s:%s" % [p[1],p[2]]
+			return ""
 		"cash":
 			Market.act(s,p)
 		"letter":
@@ -469,6 +495,7 @@ func act(s: State, action: String) -> String:
 			s.sound("quest")
 			s.notify("Haven restored   ·   " + BUNDLES[p[1]][2])
 		"dismiss":
+			preload("res://community/party.gd").release(s)
 			s.companion = ""
 		_:
 			return _personal(s,p)

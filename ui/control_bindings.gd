@@ -144,7 +144,7 @@ static func _device(panel: PanelContainer, data: Dictionary) -> void:
 	keyboard.pressed.connect(panel.chosen.emit.bind("page:keys_keyboard"))
 	panel.rows.append(keyboard)
 	panel.content.add_child(keyboard)
-	_pair(panel,"Move","Arrows" if touch else "Left stick")
+	_pair(panel,"Move","Drag left pad" if touch else "Left stick")
 	_pair(panel,"Jump in duels","Up" if touch else "Stick up")
 	for action: String in ["interact","next","attack","guard","dodge","heavy","switch","imprint"]:
 		var binding: String = names[action]
@@ -153,7 +153,7 @@ static func _device(panel: PanelContainer, data: Dictionary) -> void:
 		_pair(panel,LABELS[action],binding)
 	_pair(panel,"Pause",names.pause)
 	if touch:
-		_hint(panel,"Tap to choose. Swipe to scroll.")
+		_hint(panel,"Slide diagonally to steer. Use your other thumb to strike.")
 		if data.compact_touch:
 			_hint(panel,"Find tools in Pause › Your life here.")
 		else:

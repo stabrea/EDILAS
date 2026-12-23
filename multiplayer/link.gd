@@ -1,0 +1,313 @@
+extends RefCounted
+## One opt-in LAN controller per host. Never expose this plain TCP link to
+## untrusted networks. Guests send only a steering vector and two buttons after joining.
+const State = preload("res://core/state.gd")
+const Couch = preload("res://multiplayer/couch.gd")
+const PORT := 49736
+const COMMAND := 16
+const SURVEY := 152
+const MAGIC := 0x45444c31
+const LOBBY_MS := 120000
+const LOST_MS := 3500
+const IDLE_MS := 250
+# A loopback fixture may request an OS-assigned port. LAN always uses PORT.
+var _loopback_port := PORT
+var active := false
+var hosting := false
+var linked := false
+var address := ""
+var code := ""
+var status := ""
+var radar := {}
+var _socket: StreamPeerTCP
+var _server: TCPServer
+var _ally: Couch
+var _owner := 0
+var _start := 0
+var _last := 0
+var _sent := -1
+var _serial := 0
+var _incoming := 0
+var _budget_at := 0
+var _budget := 16.0
+var _refused := 0
+var _next := 0
+var _welcomed := false
+var _move := Vector2.ZERO
+var _attack := false
+var _mend := false
+var _input_at := -1
+var _armed := false
+var _suspended := true
+var _stamp := ""
+var _tiles := PackedByteArray()
+
+func _notification(what: int) -> void:
+	if what==NOTIFICATION_PREDELETE and active: stop()
+
+static func private_ip(value: String) -> bool:
+	if value=="127.0.0.1": return true
+	if value.length()>15 or value.length()<7: return false
+	var parts := value.split(".")
+	if parts.size()!=4: return false
+	for part in parts:
+		if not part.is_valid_int() or str(int(part))!=part or int(part)<0 or int(part)>255: return false
+	if int(parts[3]) in [0,255]: return false
+	var second := int(parts[1])
+	return parts[0]=="10" or (parts[0]=="192" and second==168) or (parts[0]=="172" and second>=16 and second<=31)
+
+static func addresses() -> Array[String]:
+	var result: Array[String] = []
+	for ip in IP.get_local_addresses():
+		if ip!="127.0.0.1" and private_ip(ip) and not result.has(ip): result.append(ip)
+	return result
+
+func host(s: State, couch: Couch, ip: String) -> bool:
+	if active:
+		return false
+	if not s or s.mode=="arena" or not couch or couch.enabled:
+		status = "Leave local co-op and duels before hosting."
+		return false
+	if not private_ip(ip) or (ip!="127.0.0.1" and not addresses().has(ip)):
+		status = "Choose this computer’s private IPv4 address."
+		return false
+	_server = TCPServer.new()
+	if _server.listen(_loopback_port if ip=="127.0.0.1" else PORT,ip)!=OK:
+		_server = null
+		status = "Cannot host on this address. Check port 49736."
+		return false
+	_owner = s.get_instance_id()
+	_ally = couch
+	address = ip
+	hosting = true
+	active = true
+	code = str(randi_range(100000,999999))
+	_start = Time.get_ticks_msec()
+	status = "Waiting for one friend. Invite expires in two minutes."
+	return true
+
+func join(ip: String, invite: String) -> bool:
+	if active: return false
+	if not private_ip(ip) or invite.length()!=6 or not invite.is_valid_int() or int(invite)<100000 or str(int(invite))!=invite:
+		status = "Enter a private IPv4 address and six digits."
+		return false
+	var connection := StreamPeerTCP.new()
+	if connection.connect_to_host(ip,_loopback_port if ip=="127.0.0.1" else PORT)!=OK:
+		status = "Could not reach the host."
+		return false
+	_socket = connection
+	address = ip
+	code = invite
+	active = true
+	_start = Time.get_ticks_msec()
+	_last = _start
+	status = "Connecting…"
+	return true
+
+func feed(move: Vector2, attack: bool, mend: bool) -> void:
+	if not linked or hosting or not active: return
+	_move = move.limit_length(1.0) if move.is_finite() else Vector2.ZERO
+	_attack = _attack or attack
+	_mend = _mend or mend
+	_input_at = Time.get_ticks_msec()
+
+func _close_socket() -> void:
+	if _socket: _socket.disconnect_from_host()
+	_socket = null
+	_welcomed = false
+	_serial = 0
+	_incoming = 0
+	_budget_at = 0
+	_budget = 16.0
+	_next = 0
+	_sent = -1
+
+func stop(reason: String = "Disconnected.") -> void:
+	if _ally and _ally.remote_control: _ally.stop()
+	if _server: _server.stop()
+	_server = null
+	_close_socket()
+	_ally = null
+	_owner = 0
+	linked = false
+	active = false
+	hosting = false
+	code = ""
+	address = ""
+	_refused = 0
+	_armed = false
+	_suspended = true
+	_attack = false
+	_mend = false
+	_move = Vector2.ZERO
+	_input_at = -1
+	_stamp = ""
+	radar = {}
+	status = reason
+
+func _reject() -> void:
+	if linked or not hosting:
+		stop("Disconnected. Check the address and code.")
+		return
+	_close_socket()
+	_refused += 1
+	if _refused>=4:
+		stop("Too many failed joins. Start a new invite.")
+	else:
+		status = "Join failed. Still waiting for your friend."
+
+func poll(s: State, couch: Couch, paused: bool) -> void:
+	if not active: return
+	var now := Time.get_ticks_msec()
+	if hosting:
+		if not s or s.get_instance_id()!=_owner or couch!=_ally or (linked and not _ally.remote_control):
+			stop("Record changed. Invite closed.")
+			return
+		if not linked and couch.enabled:
+			stop("Local co-op is active.")
+			return
+		if not linked and now-_start>LOBBY_MS:
+			stop("Invite expired.")
+			return
+		var frozen := paused or s.mode=="arena" or s.hp<=0
+		if _suspended!=frozen or (linked and now-_last>IDLE_MS):
+			_ally.release()
+			_armed = false
+		_suspended = frozen
+		if not _socket and _server and _server.is_connection_available():
+			_socket = _server.take_connection()
+			_last = now
+			if _socket and (not private_ip(_socket.get_connected_host()) or (_socket.get_connected_host()=="127.0.0.1")!=(address=="127.0.0.1")):
+				_reject()
+				return
+	if not _socket: return
+	_socket.poll()
+	if now-_last>LOST_MS or _socket.get_status() in [StreamPeerTCP.STATUS_ERROR,StreamPeerTCP.STATUS_NONE]:
+		_reject()
+		return
+	if _socket.get_status()!=StreamPeerTCP.STATUS_CONNECTED: return
+	if not _welcomed:
+		_socket.set_no_delay(true)
+		_welcomed = true
+	var count := COMMAND if hosting else SURVEY
+	var available := _socket.get_available_bytes()
+	# A bounded receive window and per-connection budget also work when
+	# a guest sends far more commands than the simulation could consume.
+	_budget = minf(16.0,_budget+maxi(0,now-_budget_at)*0.045)
+	_budget_at = now
+	if available<0 or available>count*16:
+		_reject()
+		return
+	while available>=count:
+		if _budget<1.0:
+			_reject()
+			return
+		_budget -= 1.0
+		var result := _socket.get_partial_data(count)
+		if result[0]!=OK or result[1].size()!=count or not _receive(result[1],s):
+			_reject()
+			return
+		_last = now
+		available -= count
+	if now<_next or (hosting and not linked) or (not hosting and not linked and _sent>=0): return
+	_next = now+(80 if hosting else 45)
+	if now-_input_at>IDLE_MS:
+		_move = Vector2.ZERO
+		_attack = false
+		_mend = false
+	_serial += 1
+	var packet := _survey(s) if hosting else _command()
+	var sent := _socket.put_partial_data(packet)
+	if sent[0]!=OK or sent[1]!=packet.size():
+		_reject()
+		return
+	_sent = now
+
+func _command() -> PackedByteArray:
+	var data := PackedByteArray()
+	data.resize(COMMAND)
+	data.encode_u32(0,MAGIC)
+	data.encode_u32(4,_serial)
+	if not linked:
+		data.encode_u32(8,int(code))
+	else:
+		data.encode_s8(12,roundi(100.0*_move.x))
+		data.encode_s8(13,roundi(100.0*_move.y))
+		data[14] = int(_attack)+2*int(_mend)
+	_attack = false
+	_mend = false
+	return data
+
+func _receive(data: PackedByteArray,s: State) -> bool:
+	if data.size()!=(COMMAND if hosting else SURVEY): return false
+	if data.decode_u32(0)!=MAGIC or data.decode_u32(4)!=_incoming+1: return false
+	_incoming+=1
+	if hosting:
+		if not linked:
+			if data.decode_u32(8)!=int(code) or data.decode_u32(12)!=0 or not _ally.invite(s): return false
+			_server.stop()
+			_server = null
+			linked = true
+			code = ""
+			status = "Lantern connected."
+			return true
+		var axis := Vector2(data.decode_s8(12),data.decode_s8(13))*0.01
+		if data.decode_u32(8)!=0 or data[15]!=0 or data[14]>3 or axis.length_squared()>1.015: return false
+		if not _suspended:
+			if axis.is_zero_approx() and data[14]==0: _armed = true
+			if _armed: _ally.steer(axis,(data[14]&1)!=0,(data[14]&2)!=0)
+		return true
+	if data[8]>1 or data[9]>100 or data[10]>8 or data[11]>12 or data[101]>1: return false
+	var threats: Array[Vector2] = []
+	for i in data[10]:
+		var p := _point(data,115+i*4)
+		if p.length()>10.0: return false
+		threats.append(p)
+	var pilot := _point(data,12)
+	var spirit := _point(data,16)
+	if pilot.length()>0.75 or spirit.length()>6.0: return false
+	var cells := data.slice(20,101)
+	for value in cells:
+		if value>4: return false
+	radar = {"pilot":pilot,"spirit":spirit,"hp":int(data[9]),"paused":bool(data[8]),"threats":threats,"cooldown":int(data[11]),"cells":cells}
+	linked = true
+	code = ""
+	status = "Host paused." if data[8] else ("Lantern connected." if data[101] else "Release controls to start.")
+	return true
+
+static func _point(data: PackedByteArray,i: int) -> Vector2:
+	return Vector2(data.decode_s16(i),data.decode_s16(i+2))/100.0
+
+static func _place(data: PackedByteArray,i: int,p: Vector2) -> void:
+	data.encode_s16(i,roundi(p.x*100))
+	data.encode_s16(i+2,roundi(p.y*100))
+
+func _survey(s: State) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(SURVEY)
+	out.encode_u32(0,MAGIC)
+	out.encode_u32(4,_serial)
+	out[8] = int(_suspended)
+	out[101] = int(_armed)
+	out[9] = clampi(roundi(100.0*s.hp/maxf(1.0,s.max_hp)),0,100)
+	out[11] = clampi(ceili(_ally._mend_at-s.elapsed),0,12)
+	if _suspended: return out
+	var origin := Vector2i(s.pos.round())
+	_place(out,12,s.pos-Vector2(origin))
+	var local := _ally.pos-Vector2(origin)
+	_place(out,16,local.limit_length(5.5))
+	var stamp := "%s/%s/%s/%s/%s/%s/%s" % [s.mode,s.place,s.floor_no,origin,s.blocks.size(),s.depleted.size(),s.day]
+	if stamp!=_stamp:
+		_stamp = stamp
+		_tiles.resize(81)
+		for i in 81:
+			var at := origin+Vector2i(i%9-4,i/9-4)
+			var ground := str(s.tile(at).get("ground",""))
+			_tiles[i] = 2 if ground=="water" else 1 if s.blocked(at) else 3 if ground=="road" else 4 if ground=="hazard" else 0
+	for i in 81: out[20+i]=_tiles[i]
+	for mob: Dictionary in s.battle.get("mobs",[]):
+		if out[10]>=8: break
+		if mob.hp<=0 or not mob.active or mob.get("fleeing",false) or s.pos.distance_to(mob.p)>5.0: continue
+		_place(out,115+4*out[10],mob.p-Vector2(origin))
+		out[10]+=1
+	return out

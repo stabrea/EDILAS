@@ -5,9 +5,7 @@ const Archive = preload("res://core/archive.gd")
 const LEVELS := ["Story","Normal","Hard"]
 const SCALES := [1.0,1.25,1.5,2.0]
 const Cloak = preload("res://actors/cloak.gd")
-var new_style := 0
-var draft_style := 0
-var preview_heading := 1
+const Appearance = preload("res://actors/appearance.gd")
 const GUIDANCE := [
 	"The Mark steadies your hand in fights. Hold attack to approach a boss. A shrine opens each floor without requiring a kill.",
 	"Enemy tells matter. Defeat a foe and solve each floor’s shrine. Falling costs 5% of gold, up to 50.",
@@ -25,6 +23,8 @@ var branch := false
 var _preview := State.new()
 var update_status := "Check for the latest EDILAS release."
 var mac_updates := false
+var play_updates := false
+var preview_build := false
 var update_available := false
 var update_downloaded := false
 var update_downloading := false
@@ -37,7 +37,11 @@ var needs_install_permission := false
 
 func _updates_page(s: State) -> Dictionary:
 	var actions: Array[Dictionary] = []
-	if update_pending or update_checking:
+	if preview_build:
+		actions.append(_preview.row("back","Back to game"))
+	elif play_updates:
+		actions.append(_preview.row("play_store","Open Google Play"))
+	elif update_pending or update_checking:
 		var wait := _preview.row("update_busy","Opening installer…" if update_pending else "Checking…")
 		wait.busy = true
 		actions.append(wait)
@@ -58,7 +62,7 @@ func _updates_page(s: State) -> Dictionary:
 				actions.append(_preview.row("download_update","Update","Download now, then confirm in Android."))
 		actions.append(_preview.row("check_update","Check again" if update_available else "Check for updates"))
 	# A retained file must never become the default action while checking.
-	if not update_installer_active and not update_pending and not update_checking:
+	if not play_updates and not update_installer_active and not update_pending and not update_checking:
 		var previous := 0
 		for path: String in update_retained:
 			if path != update_current_path:
@@ -68,7 +72,7 @@ func _updates_page(s: State) -> Dictionary:
 					label += " %d" % previous
 				actions.append(_preview.row("discard_old_update:"+path.get_file(),label,"Close the installer first. Your saves will stay intact."))
 	return {"title":"Update","section":"Update","settings":true,"in_game":s!=null,
-		"version":str(ProjectSettings.get_setting("application/config/version","")),
+		"version":str(ProjectSettings.get_setting_with_override("application/config/version")),
 		"body":update_status,"rows":actions,"downloading":update_downloading}
 
 func _choice(id: String, label: String, options: Array, value: int, detail: String = "") -> Dictionary:
@@ -83,13 +87,13 @@ func _settings_page(s: State) -> Dictionary:
 		sizes.append("%d%%" % roundi(scale*100))
 	var rows: Array = [
 		_choice("font","Text size",sizes,SCALES.find(controls.text_scale)),
-		_choice("dungeon_view","Dungeon view",Controls.DUNGEON_VIEWS,controls.dungeon_view,"Zoom in the mines. The map still shows the whole floor."),
+		_choice("dungeon_view","Camera",Controls.DUNGEON_VIEWS,controls.dungeon_view,"Zoom while exploring. Building and duels keep their own framing."),
 		_toggle("motion","Reduced motion",controls.reduced,"Still title art and fewer effects in play.")
 	]
 	if controls.touch or OS.has_feature("mobile"):
 		rows.append(_toggle("contrast","Touch contrast",controls.high_contrast,"Keep touch controls bright when idle."))
 	if s:
-		rows.append(_preview.row("tailor","Pilgrim appearance","Change cloak and fastener.","gear"))
+		rows.append(_preview.row("tailor","Appearance","Dress and rotate your pilgrim.","gear"))
 		if s.mode != "arena":
 			rows.append(_choice("difficulty","Difficulty",LEVELS,s.difficulty,GUIDANCE[s.difficulty]))
 		rows.append(_toggle("hints","Travel hints",s.flags.get("hints",true),"Show one-time reminders while exploring."))
@@ -117,6 +121,20 @@ func _control_page(s: State, keyboard: bool) -> Dictionary:
 	return {"title":"Controls","device":device,"body":device,"rows":rows,"settings":true,
 		"section":"Controls","in_game":s!=null,"compact_touch":controls.compact_touch,"bindings":controls.names()}
 
+func _saved_record(n: int) -> Dictionary:
+	# Decode each occupied slot once. The sheet only retains its caption and dyes.
+	var row := _preview.row("load:%d" % n,"Record %02d" % n,"","book")
+	var saved := archive.read_slot(n)
+	if not saved:
+		row.detail = archive.error
+		return row
+	var chapter := "Ch. %d" % saved.chapter if not saved.ending else saved.ending.capitalize()
+	row.look = Appearance.from_state(saved)
+	row.location = Archive.area_label(saved)
+	row.detail = "%sDay %d · %s · Lv. %d · %s" % ["Recovered · " if archive.warning else "",
+		saved.day, chapter, saved.level, LEVELS[saved.difficulty]]
+	return row
+
 func make(s: State, page: String) -> Dictionary:
 	var rows: Array = []
 	var title := ""
@@ -130,23 +148,22 @@ func make(s: State, page: String) -> Dictionary:
 				title = "A different dawn"
 				body = "Continue in a fresh world with your training. Leave your home, friendships, equipment and choices in this record. You can always return to it."
 			elif page == "new":
-				body = "Choose an empty record. Your other journeys stay safe."
+				title = "New pilgrimage"
+				body = "Choose an empty record."
 			else:
-				body = "Choose a pilgrimage to resume."
-			var empty := 0
+				body = ""
 			for n: int in range(1,Archive.SLOT_COUNT+1):
 				if archive.occupied(n):
 					if page == "load":
-						rows.append(r.row("load:%d" % n,"Record %02d" % n,archive.summary(n),"book"))
-				elif page != "load" and empty < 3:
+						rows.append(_saved_record(n))
+				elif page != "load":
 					rows.append(r.row("slot:%d" % n,"Record %02d" % n,"Empty","book"))
-					empty += 1
 			if page == "load":
 				if rows.is_empty():
 					body = "No local records yet."
 				rows.append(r.row("page:transfer","Transfer records","Import or export a save file.","return"))
 			elif rows.is_empty():
-				body += "\nNo available records."
+				body = "All records are in use."
 				rows.append(r.row("back","Return"))
 		"transfer":
 			title = "Transfer records"
@@ -174,20 +191,6 @@ func make(s: State, page: String) -> Dictionary:
 					entry = folders.get_next()
 				folders.list_dir_end()
 			rows.append(r.row("back","Return"))
-		"journey":
-			title = "Choose your road"
-			body = "Record %02d     •     World %d\nChoose your appearance or begin on a difficulty below." % [slot,world_seed]
-			rows.append(r.row("tailor","Pilgrim appearance",Cloak.DYES[floori(new_style/3.0)]+" cloak","gear"))
-			for level: int in [1,0,2]:
-				rows.append(r.row("begin:%d"%level,LEVELS[level],GUIDANCE[level],["heart","gear","quest"][level]))
-			rows.append(r.row("reroll","Roll another world","Landmarks stay in place. Terrain and resources change.","map"))
-		"tailor":
-			var dye := floori(draft_style/float(Cloak.PINS.size()))
-			return {"title":"Dress your pilgrim","body":"","pilgrim_style":draft_style,"preview_heading":preview_heading,"rows":[
-				r.row("dye","Cloak · "+Cloak.DYES[dye],"Choose cloth colors","gear"),
-				r.row("clasp","Fastener · "+Cloak.PINS[draft_style%Cloak.PINS.size()],"Choose a shape","mark"),
-				r.row("view_pilgrim","Turn preview","View from eight directions","map"),
-				r.row("wear_style","Wear this look","","save")]}
 		"pause":
 			title = "Pilgrimage paused"
 			body = "Record %02d    •    Chapter %d    •    Day %d    •    %s" % [s.slot,s.chapter,s.day,LEVELS[s.difficulty]]
@@ -207,6 +210,12 @@ func make(s: State, page: String) -> Dictionary:
 					rows.append(r.row("page:branch","New Game +","Keep this record and begin in another.","quest"))
 			rows.append(r.row("page:settings","Settings","","settings"))
 			rows.append(r.row("page:quit","Return to title","","return"))
+		"movement":
+			title="Movement"
+			body="Select a pace again to stand. Combat cancels stealth."
+			for move: Array in [["jump","Jump","Z","8 stamina"],["sprint","Sprint","Shift","Faster travel · Drains stamina"],["crouch","Crouch","X","Move quietly"],["prone","Lie low","N","Lowest detection range"],["stand","Stand","U","Walk normally"]]:
+				var shortcut := "" if controls.touch or controls.gamepad or controls.keys.values().has(OS.find_keycode_from_string(move[2])) else "  ·  "+str(move[2])
+				rows.append(r.row("posture:"+str(move[0]),str(move[1])+shortcut,str(move[3]),"lightning"))
 		"systems":
 			title = "Your life here"
 			for id: String in ["journal","inventory","gear","craft","build","mark","settlement"]:

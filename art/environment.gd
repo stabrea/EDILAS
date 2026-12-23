@@ -62,6 +62,7 @@ func tile_key(ground: String, region: int, mode: String) -> String:
 	return "f:" + ground + ":" + str(region)
 
 func prop_key(id: String, region: int, mode: String) -> String:
+	if id=="washdoor": return "exit"
 	if id in REGIONAL:
 		return id + ":" + str(region)
 	if mode != "field" and id in ROOM_PROPS:

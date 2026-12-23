@@ -11,6 +11,9 @@ const Motion = preload("res://view/motion.gd")
 const Air = preload("res://view/air.gd")
 const Entry = Grid.Entry
 const Nodes = preload("res://journey/nodes.gd")
+const WorldView = preload("res://pilgrimage3d/world_view.gd")
+var use_3d := DisplayServer.get_name() != "headless"
+var _scene: WorldView
 const BUILDINGS := ["town", "home", "shop", "tavern"]
 const WARM := ["stove", "lantern", "lamp", "hearth", "furnace", "campfire"]
 const DUSK := Color("271930")
@@ -41,25 +44,44 @@ var angling := preload("res://view/angling.gd").new()
 var interaction_center := Vector2.ZERO
 var dungeon_zoom := 3.0
 var valve_board := false
+var kitchen_route := ""
+var bedside := false
+var water_route := ""
+var water_dt := 0.0
+var pantry_open := false
+var family_open := false
+var yard_open := false
+var kitchen_dt := 0.0
 var service_board := false
 var _diners: Dictionary = {}
+# Keep table animation running while the open counter pauses the simulation.
+var _service_clock := 0.0
+var _service_id := 0
 
 func show_service(patron: int, slot: int, dish: String) -> void:
 	if slot>=0 and slot<Habitation.SEATS.size() and patron in range(8):
 		_diners[slot] = {"patron":patron,"dish":dish,"age":0.0}
 
 func update_service(s: State, dt: float) -> void:
-	if _diners.is_empty(): return
 	if s.mode!="room" or s.place!="tavern":
-		_diners.clear()
+		if _service_id!=0 or not _diners.is_empty():
+			_diners.clear()
+			_service_clock = 0.0
+			_service_id = 0
 		return
+	if _service_id!=0 and _service_id!=s.get_instance_id():
+		_diners.clear()
+		_service_clock = 0.0
+	_service_id = s.get_instance_id()
+	_service_clock += dt
+	if _diners.is_empty(): return
 	var inn: Dictionary = s.social.inn
 	for slot: int in _diners.keys():
 		var meal: Dictionary = _diners[slot]
 		meal.age += dt
-		var occupied: bool = inn.table>=0 and int(inn.get("seat_slot",0))==slot
+		var occupied: bool = inn.table>=0 and (int(inn.get("seat_slot",0))==slot or inn.table==meal.patron)
 		for guest: Dictionary in inn.get("waiting",[]):
-			if guest.get("slot")==slot: occupied=true
+			if guest.get("slot")==slot or guest.patron==meal.patron: occupied=true
 		if occupied or meal.age>=5.0: _diners.erase(slot)
 var _valves := Vector3.ZERO
 var _drain_room := ""
@@ -126,8 +148,24 @@ func refresh(s: State, target: Dictionary, build: String, cursor: Vector2i, vali
 	_valid = valid
 	if s == null or s.mode == "arena":
 		_ground.hide()
+		if is_instance_valid(_scene):
+			_scene.hide()
 		queue_redraw()
 		return
+	if use_3d:
+		if not is_instance_valid(_scene):
+			_scene = WorldView.new()
+			_scene.show_behind_parent = true
+			add_child(_scene)
+		_ground.hide()
+		_plan = _craft.footprint(s,_cursor,_build) if _build != "" else {}
+		scale = Vector2.ONE
+		_scene.show()
+		_scene.sync(self,s,reduced)
+		queue_redraw()
+		return
+	if is_instance_valid(_scene):
+		_scene.hide()
 	_ground.show()
 	# A shorter camera travel in small rooms keeps the door and furniture in view.
 	var focus := s.pos * 0.45 if s.mode == "room" else s.pos
@@ -158,9 +196,13 @@ func refresh(s: State, target: Dictionary, build: String, cursor: Vector2i, vali
 	queue_redraw()
 
 func project(p: Vector2) -> Vector2:
+	if use_3d and is_instance_valid(_scene):
+		return _scene.project(p)
 	return _grid.project(p)
 
 func interaction_point(a: Dictionary) -> Vector2:
+	if use_3d and is_instance_valid(_scene):
+		return _scene.project(_scene.interaction(a))
 	# Wide buildings are rooted at their footprint, while players interact
 	# with the door at the projected southwest edge.
 	var point := project(Vector2(a.p))
@@ -169,13 +211,20 @@ func interaction_point(a: Dictionary) -> Vector2:
 	return point
 
 func unproject(screen: Vector2) -> Vector2:
+	if use_3d and is_instance_valid(_scene):
+		return _scene.unproject(screen)
 	return _grid.unproject(screen)
 
 func direction(screen_vec: Vector2) -> Vector2:
+	if use_3d and is_instance_valid(_scene):
+		return _scene.direction(screen_vec)
 	return _grid.direction(screen_vec)
 
 func _draw() -> void:
 	if not _s or _s.mode == "arena":
+		return
+	if use_3d and is_instance_valid(_scene):
+		_scene.overlay(self,_s)
 		return
 	_collect()
 	if _s.mode == "room" and _s.place == "tavern":

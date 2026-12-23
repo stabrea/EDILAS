@@ -89,7 +89,7 @@ const PACTS := {
 	"darkness":["Darkness", 1, "At night, −25% guard", "At night, +25% essence chance"],
 	"famine":["Famine", 1, "−25% stamina recovery and arena attack speed", "+15% meal quality chance"],
 	"void":["Void", 2, "−15% exposure resistance per step", "+12% loot chance per step"],
-	"silence":["Silence", 1, "No active Imprint", "+25% XP"],
+	"silence":["Silence", 1, "No Imprints or field magic", "+25% XP"],
 	"blood":["Blood", 1, "−15% guard, no Renewal healing", "+35% XP and +25% mastery XP"],
 	"time":["Time", 1, "−20% dodge window", "+20% XP"],
 	"iron":["Iron", 1, "−20% weapon power", "+25% meal quality chance"],

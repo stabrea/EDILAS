@@ -124,3 +124,20 @@ const SPECIES := {
 	"Time Devourer": ["wraith", "rewind", 2200, "light", "essence"],
 	"Reality Breaker": ["guardian", "mirror", 3000, "light", "essence"],
 }
+
+# A species' field-guide grade stays legible after damage, difficulty changes
+# and temporary effects. Special encounters can raise the displayed threat.
+const THREAT := ["E","D","C","B","A","S"]
+const THRESHOLDS := [30,60,120,260,800]
+
+static func threat_grade(species: String, elite: bool = false, sentinel: bool = false) -> String:
+	if not SPECIES.has(species):
+		return "?"
+	var hp := int(SPECIES[species][2])
+	var grade := 0
+	for limit: int in THRESHOLDS:
+		if hp<limit: break
+		grade += 1
+	# A sentinel already carries an elite trait. Count the stronger modifier once.
+	grade += 2 if sentinel else int(elite)
+	return THREAT[mini(grade,THREAT.size()-1)]

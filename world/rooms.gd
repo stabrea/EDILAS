@@ -3,6 +3,7 @@ extends RefCounted
 # Top-down rooms use the same actor feet and integer cells as the overworld.
 # Layouts carry geometry and interaction points only, never a second inventory.
 const State = preload("res://core/state.gd")
+const Crossings = preload("res://world/crossings.gd")
 const FLOOR_STYLES := [
 	# Rooms on a three by three lattice, north-west = 0. Branches share their
 	# first node with the path. The five mine floors teach different routes.
@@ -60,6 +61,15 @@ func _place(id: String, p: Vector2i, title: String, walkable: bool = false, kind
 	cell.object = ""
 
 func _interior(place: String) -> void:
+	if Crossings.STOPS.has(place):
+		for y in range(-4,5):
+			for x in range(-6,7):
+				_floor(Vector2i(x,y),true)
+		_place("exit",Vector2i(0,4),"Return to farmhouse" if place=="bathhouse" else "Return to Haven",true)
+		for i in Crossings.TARGETS.size():
+			var entry: Array = Crossings.STOPS[place][i]
+			_place(entry[0],Crossings.TARGETS[i],entry[1],false,"district")
+		return
 	for y: int in range(-5, 6):
 		for x: int in range(-7, 8):
 			if (absi(x) == 7 and absi(y) > 3) or (absi(x) > 5 and y == -5):
@@ -70,6 +80,7 @@ func _interior(place: String) -> void:
 	_prop(Vector2i(2,4), "lamp")
 	match place:
 		"home":
+			_place("washdoor",Vector2i(-7,-1),"Cedar washroom",true)
 			_place("hearth", Vector2i(0,-4), "Grandmother’s fireplace")
 			_place("bed", Vector2i(-5, -3), "Patchwork bed")
 			_place("stove", Vector2i(4, -3), "Kitchen stove")

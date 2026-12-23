@@ -10,8 +10,10 @@ const Gear = preload("res://craft/gear.gd")
 const Book = preload("res://craft/book.gd")
 const Rift = preload("res://beyond/rift.gd")
 const Glyphs = preload("res://mark/glyphs.gd")
+const Lessons = preload("res://mark/attunement.gd")
 const Kitchen = preload("res://kitchen/kitchen.gd")
 const SLOT_COUNT := 12
+const Crossings = preload("res://world/crossings.gd")
 const RECEIPT := &"_edilas_archive_receipt"
 const FORMAT := 1
 # Format 2 stores a compressed, bounded survey only when it saves space.
@@ -110,7 +112,7 @@ func continue_preview(preferred: int = 0) -> Dictionary:
 	if selected > 0:
 		var state := read_slot(selected)
 		if state:
-			return {"slot":selected, "location":_area(state, true), "digest":_verified[selected]}
+			return {"slot":selected, "location":area_label(state), "digest":_verified[selected]}
 	# Do not silently load a different journey if the newest one is damaged.
 	return {"slot":0, "location":"Choose a record"}
 
@@ -129,9 +131,9 @@ func summary(slot: int) -> String:
 	if state == null:
 		return error
 	var path := "Ch. %d" % state.chapter if state.ending.is_empty() else state.ending.capitalize()
-	return "%sDay %d · %s · %s" % ["Recovered · " if warning else "", state.day, path, _area(state, false)]
+	return "%sDay %d · %s · %s" % ["Recovered · " if warning else "", state.day, path, area_label(state, false)]
 
-static func _area(state: State, full: bool) -> String:
+static func area_label(state: State, full: bool = true) -> String:
 	var area: String = state.place.capitalize() if not state.place.is_empty() else [
 		"Haven", "Rotwood", "Ashlands", "Drowned Depths", "Bone Wastes", "Void", "EDILAS"
 	][state.region]
@@ -146,6 +148,8 @@ static func _area(state: State, full: bool) -> String:
 	elif state.mode == "arena":
 		area = str(Patterns.FOES[state.place][0])
 	elif state.mode == "room":
+		if Crossings.STOPS.has(state.place):
+			return Crossings.title(state.place)
 		area = "Haven · " + str({"home":"Farmhouse", "tavern":"Rusty Tankard", "shop":"Martha’s shop"}.get(state.place,area))
 	return area
 
@@ -357,6 +361,18 @@ func _valid(data: Dictionary, slot: int) -> bool:
 		return false
 	if data.slot != slot or data.mode not in MODES or data.ending not in ENDINGS:
 		return false
+	var generation: Variant = data.flags.get("world_generation",1)
+	if generation is not int or generation not in [1,2,3,4]:
+		return false
+	if not preload("res://community/science.gd").valid(data.flags):
+		return false
+	if not preload("res://community/relay_board.gd").valid(data.flags) or not preload("res://journey/contact.gd").valid(data.flags):
+		return false
+	if not preload("res://story/covenant.gd").valid(data.flags):
+		return false
+	var sky: Variant = data.flags.get("sky_destination",0)
+	if sky is not int or sky not in [0,1,2]:
+		return false
 	if data.minute < 0 or data.minute >= 1440 or data.day < 1 or data.elapsed < 0:
 		return false
 	if data.gold < 0 or data.xp < 0 or data.level < 1 or data.level > 50:
@@ -413,6 +429,8 @@ func _location(mode: String, place: String, floor_no: int, region: int) -> bool:
 		"shadow_field":
 			return place == "shadow_world" and floor_no == 1 and region == 5
 		"room":
+			if Crossings.STOPS.has(place):
+				return region==0 and floor_no==1
 			return place in ["home", "tavern", "shop"] and floor_no == 1
 		"dungeon":
 			if place == "strata" and World.strata_region(floor_no) != region:
@@ -579,7 +597,7 @@ func _ready(data: Dictionary) -> bool:
 		return false
 	if data.flags.has("kitchen") and not _kitchen_valid(data.flags.kitchen):
 		return false
-	if not _glyphs_valid(data.mark) or not _exploration_valid(data.flags):
+	if not _glyphs_valid(data.mark) or not Lessons.valid(data.mark) or not _exploration_valid(data.flags):
 		return false
 	if data.battle.get("mobs") is not Array or data.battle.get("fx") is not Array:
 		return false

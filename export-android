@@ -74,8 +74,13 @@ def main():
             'version_code': args.version_code, 'version_name': args.version_name,
             'package': PACKAGE_ID, 'sha256': files}, indent=2) + '\n')
         with (stage / 'export_presets.cfg').open('a') as preset:
-            preset.write('''\n[preset.2]\nname="Android"\nplatform="Android"\nrunnable=true\nexport_filter="all_resources"\ninclude_filter="*.json,*.csv,fonts/*.txt"\nexclude_filter="tests/*,*/test*.gd,*/*_test.gd,audio/make_bank.gd,view/profile.gd,story/source/*,docs/*,evidence/*,tools/*,*.md,*.py"\nexport_path=""\nscript_export_mode=2\n\n[preset.2.options]\ncustom_template/release=''' + json.dumps(str(template.resolve())) + '''\ngradle_build/use_gradle_build=false\narchitectures/armeabi-v7a=true\narchitectures/arm64-v8a=true\narchitectures/x86_64=true\nversion/code=''' + str(args.version_code) + '\nversion/name=' + json.dumps(args.version_name) + '\npackage/unique_name=' + json.dumps(PACKAGE_ID) + '\npackage/name="EDILAS"\npermissions/internet=true\npermissions/custom_permissions=PackedStringArray("android.permission.REQUEST_INSTALL_PACKAGES")\n')
+            preset.write('''\n[preset.4]\nname="Android"\nplatform="Android"\nrunnable=true\nexport_filter="all_resources"\ninclude_filter="*.json,*.csv,fonts/*.txt"\nexclude_filter="tests/*,*/test*.gd,*/*_test.gd,audio/make_bank.gd,view/profile.gd,story/source/*,docs/*,evidence/*,tools/*,*.md,*.py"\nexport_path=""\nscript_export_mode=2\n\n[preset.4.options]\ncustom_template/release=''' + json.dumps(str(template.resolve())) + '''\ngradle_build/use_gradle_build=false\narchitectures/armeabi-v7a=true\narchitectures/arm64-v8a=true\narchitectures/x86_64=true\nversion/code=''' + str(args.version_code) + '\nversion/name=' + json.dumps(args.version_name) + '\npackage/unique_name=' + json.dumps(PACKAGE_ID) + '\npackage/name="EDILAS"\npermissions/internet=true\npermissions/custom_permissions=PackedStringArray("android.permission.REQUEST_INSTALL_PACKAGES")\n')
             preset.write('package/signed=false\n')
+            # Android shows the EDILAS emblem while the game loads. Skip the
+            # second engine splash and match the title's midnight background.
+            preset.write('splash_screen/disable_godot_boot_splash=true\n')
+            preset.write('splash_screen/icon="res://icons/emblem.png"\n')
+            preset.write('splash_screen/background_color=Color(0.027451, 0.070588, 0.117647, 1)\n')
         run([engine, '--headless', '--path', stage, '--import'], output / 'import.log')
         unsigned = Path(tmp) / 'unsigned.apk'
         run([engine, '--headless', '--path', stage, '--export-release', 'Android',

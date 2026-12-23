@@ -1,18 +1,20 @@
 extends RefCounted
 
 const State = preload("res://core/state.gd")
+const Swimming = preload("res://journey/swimming.gd")
 const FOOT := Vector2(0.225, 0.225)
 
-static func fits(s: State, p: Vector2) -> bool:
+static func fits(s: State, p: Vector2, swimmer: bool = false) -> bool:
 	var a := Vector2i((p - FOOT).round())
 	var b := Vector2i((p + FOOT).round())
 	for x in range(a.x, b.x + 1):
 		for y in range(a.y, b.y + 1):
-			if s.blocked(Vector2i(x, y)):
+			var cell := Vector2i(x,y)
+			if s.blocked(cell) and not (swimmer and Swimming.open_water(s,cell)):
 				return false
 	return true
 
-static func move_safe(s: State, start: Vector2, delta: Vector2) -> Vector2:
+static func move_safe(s: State, start: Vector2, delta: Vector2, swimmer: bool = false) -> Vector2:
 	# Split knockback, rolls and long ticks. Sweep each axis, preserving the
 	# tangential component while preventing diagonal corner cutting.
 	var count := ceili(maxf(absf(delta.x), absf(delta.y)) / 0.135)
@@ -21,9 +23,9 @@ static func move_safe(s: State, start: Vector2, delta: Vector2) -> Vector2:
 	var step := delta / count
 	var pos := start
 	for n in count:
-		if step.x != 0.0 and fits(s, pos + Vector2(step.x, 0)):
+		if step.x != 0.0 and fits(s, pos + Vector2(step.x, 0), swimmer):
 			pos.x += step.x
-		if step.y != 0.0 and fits(s, pos + Vector2(0, step.y)):
+		if step.y != 0.0 and fits(s, pos + Vector2(0, step.y), swimmer):
 			pos.y += step.y
 	return pos
 

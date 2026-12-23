@@ -3,6 +3,7 @@ extends Node
 ## Presentation only. Never touches game data other than consuming the
 ## transient sound queue. One audio bus tree with no writes to Master.
 const State := preload("res://core/state.gd")
+const Terrain = preload("res://world/terrain.gd")
 const Score := preload("res://audio/score.gd")
 const Cues := preload("res://audio/cues.gd")
 const BANK := preload("res://audio/bank.res")
@@ -177,7 +178,10 @@ func update(s: State, modal: bool = false) -> void:
 	var map := s.mode + "/" + s.place
 	var changed := map != _last_map
 	var region := clampi(s.region,0,6)
-	var near_town := s.pos.length_squared() < 144.0 if region == 0 else s.pos.distance_squared_to(Vector2(region*34+2,-4)) < 49.0
+	var layout: int = s.flags.get("world_generation",1)
+	var near_town := s.pos.length_squared() < 144.0 if region == 0 else s.pos.distance_squared_to(Vector2(Terrain.town_position(s.seed_value,region,layout))) < 49.0
+	if not near_town and region>0 and region<6 and layout>=Terrain.SEEDED_SITES:
+		near_town = s.pos.distance_squared_to(Vector2(Terrain.town_position(s.seed_value,region+6,layout))) < 49.0
 	var aggro := s.mode in ["field","dungeon"] and bool(s.battle.get("aggro",false))
 	score.neighbours = _neighbours(s) if s.mode == "field" and not aggro else 0
 	score.legacy = s.ending

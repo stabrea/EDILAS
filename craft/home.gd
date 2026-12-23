@@ -111,6 +111,7 @@ static func garden(s: State, p: Vector2i, cmd: String) -> void:
 		if not s.trade({}, goods):
 			s.notify("Make room for the crop and seed. They stay here.")
 			return
+		preload("res://journey/nodes.gd").receipt(s,p,"garden",goods)
 		plot.stage = 0
 		plot.erase("amount")
 		plot.erase("crop")
@@ -168,6 +169,8 @@ static func chest_panel(s: State, key: Variant, deposit: bool) -> Dictionary:
 	var src: Dictionary = s.bag if deposit else chest
 	var toggle := "take" if deposit else "put"
 	var rows := [s.row("store:%s:%s" % [toggle,suffix], "Switch to " + ("withdraw" if deposit else "deposit"))]
+	if key is String and key==HOME_CHEST:
+		rows.append(s.row("go:pantry:store","Kitchen larder","Icebox and open shelf","stew"))
 	var location: Variant = "bag" if deposit else key
 	var instances: Array = Gear.items(s, location)
 	var equipped: Dictionary = s.craft.get("gear", {})

@@ -11,6 +11,7 @@ const WebTransfer = preload("res://sync/web_transfer.gd")
 const UpdateChecker = preload("res://updater/checker.gd")
 const UpdateDownload = preload("res://updater/download.gd")
 const UpdateInstaller = preload("res://updater/android_installer.gd")
+const PLAY_LISTING := "https://play.google.com/store/apps/details?id=io.github.stabrea.edilas"
 const Controls = preload("res://ui/controls.gd")
 const Touch = preload("res://ui/touch.gd")
 const Pages = preload("res://ui/pages.gd")
@@ -20,9 +21,15 @@ const Director = preload("res://audio/director.gd")
 const Panorama = preload("res://title/panorama.gd")
 const Field = preload("res://view/field.gd")
 const Actors = preload("res://actors/actors.gd")
+const Appearance = preload("res://actors/appearance.gd")
+const Nutrition = preload("res://journey/nutrition.gd")
 const Icons = preload("res://icons/icons.gd")
 const Atlas = preload("res://cartography/map.gd")
 const Terrain = preload("res://world/terrain.gd")
+const KitchenStage = preload("res://pilgrimage3d/kitchen_scene.gd")
+const Stance = preload("res://journey/stance.gd")
+const MOVES := {KEY_Z:"jump",KEY_SHIFT:"sprint",KEY_X:"crouch",KEY_N:"prone",KEY_U:"stand"}
+const Homelife = preload("res://journey/homelife.gd")
 
 var path_guidance := PathGuidance.new()
 var session := Session.new()
@@ -33,9 +40,9 @@ var _last_main_slot := 0
 var _continue_preview: Dictionary = {}
 var _transfer_dialog: FileDialog
 var _web_transfer := WebTransfer.new()
-var _update_checker := UpdateChecker.new()
-var _update_download := UpdateDownload.new()
-var _update_installer := UpdateInstaller.new()
+var _update_checker: UpdateChecker = UpdateChecker.new() if _direct_updates() else null
+var _update_download: UpdateDownload = UpdateDownload.new() if _direct_updates() else null
+var _update_installer: UpdateInstaller = UpdateInstaller.new() if _direct_updates() else null
 var _update_candidate: Dictionary = {}
 var _update_path := ""
 var _download_version := 0
@@ -81,9 +88,17 @@ var _ignore_pointer := false
 var _quitting := false
 var _app_focused := true
 var testing := false
+var _journey_look := {}
+var creator: Control
+var _interface: CanvasLayer
+var couch := preload("res://multiplayer/couch.gd").new()
+var lan := preload("res://multiplayer/link.gd").new()
+var link_panel := preload("res://ui/link_panel.gd").new()
+var wayglass := preload("res://ui/wayglass.gd").new()
 
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
+	get_tree().quit_on_go_back = false
 	if testing:
 		var group := "test_%s_%s" % [OS.get_process_id(), Time.get_ticks_usec()]
 		archive = Archive.new(group)
@@ -93,14 +108,21 @@ func _ready() -> void:
 	_home_archive = archive
 	pages.archive = archive
 	pages.controls = controls
-	add_child(_update_checker)
-	pages.mac_updates = _mac_updates_enabled()
-	if pages.mac_updates:
-		pages.update_status = "Check GitHub for a newer version."
-	_update_checker.completed.connect(_update_checked)
-	add_child(_update_download)
-	_update_download.finished.connect(_update_downloaded)
-	_update_installer.outcome.connect(_update_installer_outcome)
+	pages.preview_build = _preview_build()
+	pages.play_updates = not pages.preview_build and _play_store_enabled()
+	if pages.preview_build:
+		pages.update_status = "Private preview. Your main records are separate."
+	elif pages.play_updates:
+		pages.update_status = "Google Play manages updates for this edition."
+	else:
+		add_child(_update_checker)
+		pages.mac_updates = _mac_updates_enabled()
+		if pages.mac_updates:
+			pages.update_status = "Check GitHub for a newer version."
+		_update_checker.completed.connect(_update_checked)
+		add_child(_update_download)
+		_update_download.finished.connect(_update_downloaded)
+		_update_installer.outcome.connect(_update_installer_outcome)
 	add_child(music)
 	add_child(backdrop)
 	add_child(field)
@@ -108,6 +130,7 @@ func _ready() -> void:
 	add_child(stage)
 	stage.draw.connect(_draw_arena)
 	var interface := CanvasLayer.new()
+	_interface = interface
 	add_child(interface)
 	interface.add_child(hud)
 	hud.setup(icons)
@@ -121,6 +144,15 @@ func _ready() -> void:
 	_arena_note.hide()
 	interface.add_child(_arena_note)
 	interface.add_child(folio)
+	interface.add_child(wayglass)
+	wayglass.dismissed.connect(_back)
+	wayglass.action.connect(_select)
+	interface.add_child(link_panel)
+	link_panel.dismissed.connect(_back,CONNECT_DEFERRED)
+	link_panel.host_requested.connect(_lan_host)
+	link_panel.join_requested.connect(_lan_join)
+	link_panel.resume_requested.connect(_resume,CONNECT_DEFERRED)
+	link_panel.disconnect_requested.connect(_lan_disconnect)
 	_transfer_dialog = FileDialog.new()
 	_transfer_dialog.access = FileDialog.ACCESS_FILESYSTEM
 	_transfer_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
@@ -147,11 +179,24 @@ func _ready() -> void:
 	session.social.served.connect(field.show_service)
 	_apply()
 	_title()
-	if _android_updates_enabled():
+	if _direct_updates() and _android_updates_enabled():
 		_check_update.call_deferred()
 
 func _notification(what: int) -> void:
 	if not is_node_ready() or _quitting:
+		return
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if _transfer_dialog.visible:
+			_transfer_dialog.hide()
+			_transfer_dialog_cancelled()
+		elif atlas.visible:
+			_resume()
+		elif not stack.is_empty():
+			_back()
+		elif s:
+			_open("root:pause")
+		else:
+			get_tree().quit()
 		return
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		if s and not save():
@@ -160,7 +205,18 @@ func _notification(what: int) -> void:
 		_quitting = true
 		await music.shutdown()
 		get_tree().quit()
+	elif what == NOTIFICATION_APPLICATION_PAUSED:
+		if lan.active: lan.stop("Link closed while suspended.")
+		couch.release()
+		# Android can reclaim the process without sending a window close.
+		touch.set_active(false)
+		if s:
+			if not paused():
+				_open("root:pause")
+			save(false)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if lan.active: lan.stop("Link closed on focus loss.")
+		couch.release()
 		_app_focused = false
 		touch.set_active(false)
 		if s and not paused() and not testing:
@@ -187,6 +243,7 @@ func _volume_changed(bus: String, value: float) -> void:
 		folio.message("Volume applies until exit. Local storage was unavailable.")
 
 func _apply() -> void:
+	couch.refresh()
 	music.mix(controls.master,controls.music,controls.effects,controls.ambient)
 	if touch.has_method("set_high_contrast"):
 		touch.call("set_high_contrast",controls.high_contrast)
@@ -205,6 +262,11 @@ func _apply() -> void:
 		hud.play(controls.text_scale,_keys,touch_platform)
 
 func _title() -> void:
+	lan.stop()
+	link_panel.close()
+	wayglass.close()
+	couch.stop()
+	_close_creator()
 	_cancel_web_transfer()
 	if _home_archive:
 		archive = _home_archive
@@ -276,6 +338,9 @@ func _checkpoint() -> void:
 		save(false)
 
 func _resume(clear_story: bool = true) -> void:
+	_leave_link()
+	wayglass.close()
+	_close_creator()
 	_cancel_web_transfer()
 	if clear_story and s and s.flags.erase("resume_story"):
 		_checkpoint()
@@ -305,7 +370,7 @@ func _open(route: String, replace: bool = false) -> void:
 		stack.resize(index + 1)
 	else:
 		stack.append(route)
-	if route == "root:updates" and _android_updates_enabled() and not pages.update_available and not _update_checker.checking() and not _update_download.busy() and _update_path.is_empty():
+	if route == "root:updates" and _direct_updates() and _android_updates_enabled() and not pages.update_available and not _update_checker.checking() and not _update_download.busy() and _update_path.is_empty():
 		_check_update()
 		return
 	_show()
@@ -316,7 +381,70 @@ func _show_notice(text: String) -> void:
 	_notice_message = text
 	_open("notice:details")
 
+func _close_creator() -> void:
+	if is_instance_valid(creator):
+		creator.hide()
+		creator.queue_free()
+		creator = null
+		if backdrop.visible:
+			backdrop.set_process(not controls.reduced)
+
+func _creator_screen(editing: bool) -> void:
+	folio.close()
+	_close_creator()
+	field.hide()
+	stage.hide()
+	_arena_note.hide()
+	backdrop.set_process(false)
+	var panel: Control = load("res://ui/creator.gd").new()
+	creator = panel
+	_interface.add_child(panel)
+	panel.connect("begin",_begin_journey)
+	panel.connect("worn",_wear_look)
+	panel.connect("reroll",_roll_world)
+	panel.connect("dismissed",_back)
+	var look := Appearance.from_state(s) if editing else Appearance.normalize(_journey_look)
+	panel.call("present",look,s.seed_value if editing else pages.world_seed,
+		s.slot if editing else pages.slot,editing,controls.text_scale,controls.reduced)
+
+func _roll_world() -> void:
+	if stack.is_empty() or stack.back() != "root:journey":
+		return
+	var prior := pages.world_seed
+	while prior == pages.world_seed:
+		pages.world_seed = randi_range(1,2147483646)
+	if is_instance_valid(creator):
+		creator.call("set_seed_value",pages.world_seed)
+	music.cue("ui")
+
+func _begin_journey(level: int, look: Dictionary) -> void:
+	if stack.is_empty() or stack.back() != "root:journey" or level not in [0,1,2]:
+		return
+	_journey_look = Appearance.normalize(look)
+	_select("begin:"+str(level))
+
+func _wear_look(look: Dictionary) -> void:
+	if s == null or stack.is_empty() or stack.back() != "root:tailor":
+		return
+	var prior := s.flags.duplicate(true)
+	Appearance.apply(s,look)
+	if not save(false):
+		for key: String in ["appearance","pilgrim_style"]:
+			if prior.has(key):
+				s.flags[key] = prior[key]
+			else:
+				s.flags.erase(key)
+		if is_instance_valid(creator):
+			creator.call("save_failed",archive.error)
+			return
+	else:
+		actors.pilgrim_style = s.flags.pilgrim_style
+	_back()
+
 func _show() -> void:
+	_leave_link()
+	couch.release()
+	wayglass.close()
 	touch.set_active(false)
 	if stack.is_empty():
 		_resume()
@@ -324,11 +452,23 @@ func _show() -> void:
 	hud.hide()
 	controls.lock()
 	var route: String = stack.back()
+	if route=="root:link" and s and _lan_available():
+		folio.close()
+		link_panel.present(lan,controls.text_scale)
+		return
+	if route=="root:wayglass" and s:
+		folio.close()
+		wayglass.present(s,controls.text_scale,controls.touch,controls.gamepad)
+		return
+	if route in ["root:journey","root:tailor"]:
+		_creator_screen(route == "root:tailor")
+		return
+	_close_creator()
 	var group := route.get_slice(":",0)
 	var page := route.trim_prefix(group + ":")
 	var data: Dictionary
 	if group == "root":
-		if page == "updates":
+		if page == "updates" and _direct_updates():
 			pages.update_checking = _update_checker.checking()
 			pages.update_pending = _update_handoff and not _update_installer_opened
 			if not pages.mac_updates:
@@ -336,6 +476,29 @@ func _show() -> void:
 			pages.update_current_path = _update_path
 			pages.update_installer_active = _update_installer_opened
 		data = pages.make(s,page)
+		if route=="root:pause" and s and s.mode!="arena":
+			data.rows.insert(2,s.row("go:root:wayglass","Wayglass","Crossings, family, magic and research","waystone"))
+			# The handbook is on the Wayglass. Preserve the fourth position for
+			# the existing controller shortcut to Your life here.
+			data.rows = data.rows.filter(func(r: Dictionary)->bool:return r.id!="page:guide")
+			if field.use_3d:
+				if lan.active:
+					data.rows.insert(4,s.row("go:root:link","Manage LAN link","Disconnect or resume","lantern"))
+				else:
+					data.rows.insert(4,s.row("local_ally","Return to solo" if couch.enabled else "Local co-op","Two players · One screen","lantern"))
+				if data.rows.size()>9:
+					data.rows = data.rows.filter(func(r: Dictionary)->bool:return r.id!="go:beyond:chronicle")
+		if route=="root:systems":
+			data.rows.append(s.row("go:beyond:chronicle","The Chronicle","","book"))
+			if _lan_available():
+				data.rows.append(s.row("go:root:link","LAN co-op","Trusted local network · Second player guides the lantern","lantern"))
+		if route=="root:rest" and Homelife.available(s):
+			Homelife.decorate(s,data)
+			data.beside_world = field.use_3d
+			data.rows.insert(1,s.row("do:back_room","Cedar washroom","Rain cistern, shower and linen cupboard","door"))
+			if preload("res://journey/waterworks.gd").can_wash(s):
+				data.rows.insert(1,s.row("go:water:wash","Use the washbasin","","well"))
+			data.rows.insert(1,s.row("go:family:home","By the fireside","","heart"))
 		if page == "settings":
 			data.section = _options_group
 		if data.get("settings",false):
@@ -344,6 +507,37 @@ func _show() -> void:
 		data = {"title":"Message","body":_notice_message,"rows":[]}
 	else:
 		data = session.modules[group].panel(s,page)
+	if route=="mark:lessons":
+		data.body = str(data.get("body","")).replace("[Cast]",str(_keys.get("imprint","Imprint")))
+	if route in ["science:signal","expedition:telescope"]:
+		Session.Watch.offer(s,data)
+	if route in ["science:desk","science:lab","root:systems","story:journal"]:
+		var at_desk := route=="science:lab" and s.near("research_lab")
+		data.rows.append(s.row("go:posts:desk" if at_desk else "go:posts:feed","Skyline terminal" if at_desk else "Wayglass messages","News and letters","journal"))
+	if s:
+		if route in ["root:systems","root:guide"]:
+			data.rows.push_front(s.row("go:root:movement","Movement","Run, jump or take cover","lightning"))
+		if route=="school:campus" and Session.Crossings.can_depart(s):
+			data.rows.append(s.row("do:cross:academy","Walk to class","Practice at the training dummy","book"))
+		if route in ["root:systems","family:home","social:town"]:
+			data.rows.append(s.row("go:party:friends","Travelling party","Invite a second friend","heart"))
+		if route=="social:npc:marcus":
+			data.rows.append(s.row("go:school:campus","Haven Academy","Practice with a teacher","book"))
+		if route=="social:npc:elena" and Session.Crossings.can_depart(s):
+			data.rows.append(s.row("do:cross:clinic","Visit the infirmary","","poultice"))
+		if route in ["root:systems","root:fallen","root:guide"]:
+			data.rows.append(s.row("go:clinic:field","Check injuries","Treat sprains and reedlight","poultice"))
+		if route in ["story:altar","story:renewal","social:npc:eldric"] and (s.near("altar") or s.near("eldric")):
+			data.rows.append(s.row("go:covenant:altar","Say a prayer","","mark"))
+		if route=="story:water" and preload("res://journey/waterworks.gd").near_well(s):
+			data.rows.append(s.row("go:water:well","Draw a household pail","","gear"))
+		if group in ["water","pantry","family","stable"] and field.use_3d:
+			data.beside_world = true
+	if s and field.use_3d:
+		if KitchenStage.active(s,route):
+			data.beside_world = true
+		elif route=="puzzle:shrine" and s.place=="dungeon0" and not session.world.lookup("shrine").is_empty():
+			data.bank_view = true
 	if group == "story":
 		var chapter := session.story.resume_page(s,page)
 		if chapter and chapter != str(s.flags.get("resume_story","")):
@@ -360,7 +554,7 @@ func _show() -> void:
 		_receipt = archive.warning
 	if route == "social:tavern" and s and s.mode=="room" and s.place=="tavern":
 		data["beside_world"] = true
-	folio.open_panel(route,data,controls.text_scale,_receipt,"begin:1" if route=="root:journey" and folio._last!=route else "")
+	folio.open_panel(route,data,controls.text_scale,_receipt)
 	_receipt = ""
 
 func _back() -> void:
@@ -420,6 +614,9 @@ func _select(id: String) -> void:
 		return
 	music.cue("ui")
 	var route: String = stack.back()
+	if id=="skywatch:start" and route in ["science:signal","expedition:telescope"]:
+		if Session.Watch.start(s): _resume()
+		return
 	var group := route.get_slice(":",0)
 	if id in ["close","back"] or id.begins_with("go:") or id.begins_with("page:") or id.begins_with("do:"):
 		_dispatch(id)
@@ -437,7 +634,9 @@ func _select(id: String) -> void:
 				field.angling.landed(pool,fish)
 		else:
 			result = session.modules[group].act(s,id)
-		if group == "story" or (group == "mines" and id.begins_with("pledge:")) or (group == "beyond" and (id.begins_with("shadow:") or id == "shadow_research")):
+		if group in ["family","water","stable","school","science","expedition","clinic","bath","party","posts"] or (group=="covenant" and id.begins_with("vow:")) or (group=="pantry" and result=="page:store"):
+			_checkpoint()
+		if group == "story" or (group=="mark" and id.begins_with("lesson:")) or (group == "social" and id.begins_with("remember:")) or (group == "mines" and id.begins_with("pledge:")) or (group == "beyond" and (id.begins_with("shadow:") or id == "shadow_research")):
 			_checkpoint()
 		_dispatch(result,true)
 
@@ -587,6 +786,15 @@ func _update_checked(result: Dictionary) -> void:
 	if not stack.is_empty() and stack.back() == "root:updates":
 		_show()
 
+func _play_store_enabled() -> bool:
+	return OS.has_feature("edilas_play")
+
+func _preview_build() -> bool:
+	return OS.has_feature("edilas_preview")
+
+func _direct_updates() -> bool:
+	return not _preview_build() and not _play_store_enabled()
+
 func _android_updates_enabled() -> bool:
 	return OS.has_feature("android")
 
@@ -621,7 +829,7 @@ func _installed_update_code() -> int:
 	return int(info.get("android_version_code",0)) if info is Dictionary else 0
 
 func _check_update() -> void:
-	if _update_checker.checking() or _update_download.busy() or not _update_path.is_empty():
+	if not _direct_updates() or _update_checker.checking() or _update_download.busy() or not _update_path.is_empty():
 		return
 	_update_candidate.clear()
 	pages.update_available = false
@@ -666,6 +874,8 @@ func _update_installer_outcome(state: String, message: String) -> void:
 	_update_refresh()
 
 func _update_action(action: String) -> void:
+	if not _direct_updates():
+		return
 	match action:
 		"download_update":
 			if _update_candidate.is_empty() or _update_download.busy() or not _update_path.is_empty():
@@ -750,8 +960,30 @@ func _root(id: String) -> void:
 	var kind := id.get_slice(":",0)
 	var value := id.get_slice(":",1)
 	match kind:
+		"posture":
+			if s and stack.back()=="root:movement":
+				_resume()
+				Stance.choose(s,value)
+			return
+		"local_ally":
+			if s and field.use_3d and not lan.active and stack.back()=="root:pause":
+				var line:=couch.toggle(s,controls)
+				_resume()
+				hud.toast(line)
+			return
+		"home_decor":
+			if not stack.is_empty() and stack.back()=="root:rest" and Homelife.change(s,id):
+				_checkpoint()
+				_show()
+			return
+		"play_store":
+			if pages.play_updates and not stack.is_empty() and stack.back() == "root:updates":
+				var opened := _open_release_page(PLAY_LISTING) == OK
+				pages.update_status = "Check the listing for updates." if opened else "Could not open Google Play. Search for EDILAS in the Play Store."
+				_update_refresh()
+			return
 		"source_settings":
-			if not pages.needs_install_permission or _update_path.is_empty() or _update_handoff or stack.is_empty() or stack.back() != "root:updates":
+			if not _direct_updates() or not pages.needs_install_permission or _update_path.is_empty() or _update_handoff or stack.is_empty() or stack.back() != "root:updates":
 				return
 			if _update_installer.show_source_settings():
 				pages.update_status = "Return here and tap Open installer when ready."
@@ -771,6 +1003,8 @@ func _root(id: String) -> void:
 			_update_refresh()
 			return
 		"discard_old_update":
+			if not _direct_updates():
+				return
 			var old_path := "user://updates/" + value
 			if _update_download.discard_retained(old_path,_update_handoff):
 				pages.update_status = "Previous download discarded."
@@ -847,54 +1081,51 @@ func _root(id: String) -> void:
 			return
 		"slot":
 			pages.slot = int(value)
-			pages.new_style = Pages.Cloak.safe(s.flags.get("pilgrim_style",0)) if pages.branch and s else 0
+			_journey_look = Appearance.from_state(s) if pages.branch and s else Appearance.preset(0)
 			pages.world_seed = randi_range(1,2147483646)
 			_open("root:journey")
 			return
 		"begin":
+			if stack.is_empty() or stack.back()!="root:journey" or value not in ["0","1","2"]:
+				return
 			if archive.occupied(pages.slot):
 				_receipt = "Record already in use. Pick an empty one."
 				_back()
 				return
 			if pages.branch and not save(false):
+				if is_instance_valid(creator):
+					creator.call("save_failed",archive.error)
 				return
 			session.begin(pages.slot,pages.world_seed,int(value),s if pages.branch else null)
-			if pages.new_style: session.s.flags.pilgrim_style = pages.new_style
+			Appearance.apply(session.s,_journey_look)
+			session.s.flags.resume_story = session.story.resume_page(session.s,"intro")
+			session.s.flags.assist = controls.assists
+			session.s.flags.reduced = controls.reduced
+			# One verified first generation, including the intro. Keep the draft
+			# editable and the original session bound if storage is unavailable.
+			if not archive.write(session.s):
+				var reason := archive.error
+				if s:
+					session.restore(s)
+				else:
+					session.s = null
+				if is_instance_valid(creator):
+					creator.call("save_failed",reason)
+				return
+			_write_problem = ""
 			_activate()
-			_checkpoint()
 			_open("story:intro")
 			return
 		"load":
 			_load_main_record(int(value))
 			return
-		"reroll": pages.world_seed = randi_range(1,2147483646)
-		"tailor":
-			pages.draft_style = pages.new_style if stack.back()=="root:journey" else Pages.Cloak.safe(s.flags.get("pilgrim_style",0))
-			pages.preview_heading = 1
-			_open("root:tailor")
+		"reroll":
+			_roll_world()
 			return
-		"dye","clasp","view_pilgrim","wear_style":
-			if stack.is_empty() or stack.back()!="root:tailor": return
-			var count := Pages.Cloak.PINS.size()
-			var dye := floori(pages.draft_style/float(count))
-			match kind:
-				"dye": pages.draft_style = ((dye+1)%Pages.Cloak.DYES.size())*count + pages.draft_style%count
-				"clasp": pages.draft_style = dye*count+(pages.draft_style+1)%count
-				"view_pilgrim": pages.preview_heading = (pages.preview_heading+1)%8
-				"wear_style":
-					if stack.has("root:journey"):
-						pages.new_style = pages.draft_style
-					elif s:
-						var previous: Variant = s.flags.get("pilgrim_style")
-						s.flags.pilgrim_style = pages.draft_style
-						if not save(false):
-							if previous == null: s.flags.erase("pilgrim_style")
-							else: s.flags.pilgrim_style = previous
-							_show()
-							return
-						actors.pilgrim_style = pages.draft_style
-					_back()
-					return
+		"tailor":
+			if s:
+				_open("root:tailor")
+			return
 		"save":
 			save()
 			return
@@ -954,6 +1185,19 @@ func _command(id: String) -> void:
 	var value := id.get_slice(":",1)
 	_resume()
 	match kind:
+		"back_room":
+			session.back_room()
+			_target()
+		"cross":
+			if not session.cross(value):
+				hud.toast("Return to Haven and leave combat to cross.")
+			_target()
+			_render(0)
+		"shift":
+			if s.mode=="room" and s.place=="skyline" and s.near("tram"):
+				session.advance(60)
+				s.notify("Tram shift complete · +18 gold")
+				_checkpoint()
 		"exit": session.leave()
 		"home": session.go_home()
 		"sleep":
@@ -1035,6 +1279,10 @@ func _action(id: String) -> void:
 		elif id in Pages.LINKS:
 			_dispatch(Pages.LINKS[id])
 		return
+	if id == "eat_quick":
+		if not paused() and s.mode != "arena" and Nutrition.eat_best(s):
+			_checkpoint()
+		return
 	if build:
 		if id == "interact":
 			_place()
@@ -1047,9 +1295,12 @@ func _action(id: String) -> void:
 		return
 	match id:
 		"interact":
+			if Session.Watch.interact(s):
+				_checkpoint()
+				return
 			_target()
 			if not target.is_empty():
-				_dispatch(session.interact(target))
+				_dispatch(session.eco.timber.use(session,target))
 		"next":
 			_choice += 1
 			_target()
@@ -1061,6 +1312,15 @@ func _action(id: String) -> void:
 
 func _input(event: InputEvent) -> void:
 	if _quitting:
+		return
+	if link_panel.visible:
+		if link_panel.shortcut(event):get_viewport().set_input_as_handled()
+		return
+	if couch.input(event,paused()):
+		get_viewport().set_input_as_handled()
+		return
+	if wayglass.visible:
+		if wayglass.shortcut(event): get_viewport().set_input_as_handled()
 		return
 	if event.is_pressed() and not event.is_echo():
 		music.activate()
@@ -1075,6 +1335,19 @@ func _input(event: InputEvent) -> void:
 				if not stack.is_empty() and stack.back() == "root:keys" and _rebind.is_empty():
 					# A new input device changes the visible controls in place.
 					_show()
+	if s and not paused() and s.mode!="arena" and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed:
+		if not controls.keys.values().has(event.keycode) and (MOVES.has(event.keycode) or event.keycode==KEY_L):
+			if event.keycode==KEY_L:
+				_open("root:wayglass")
+			else:
+				Stance.choose(s,MOVES[event.keycode])
+			get_viewport().set_input_as_handled()
+			return
+	if is_instance_valid(creator) and creator.visible:
+		if event.is_action_pressed("ui_cancel") or event.is_action_pressed("ed_pause"):
+			get_viewport().set_input_as_handled()
+			_back()
+		return
 	if atlas.visible:
 		if event.is_action_pressed("ed_map"):
 			_resume()
@@ -1133,7 +1406,7 @@ func _input(event: InputEvent) -> void:
 			return
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not s or folio.visible or atlas.visible or s.mode == "arena":
+	if not s or not stack.is_empty() or folio.visible or atlas.visible or s.mode == "arena":
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if build:
@@ -1156,7 +1429,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					hit = a
 			if not hit.is_empty():
 				_ignore_pointer = true
-				_dispatch(session.interact(hit))
+				_dispatch(session.eco.timber.use(session,hit))
 
 func _physics_process(dt: float) -> void:
 	if _quitting:
@@ -1169,7 +1442,10 @@ func _physics_process(dt: float) -> void:
 	var aim := field.direction(get_viewport().get_mouse_position() - field.project(s.pos))
 	var click := not _ignore_pointer and get_viewport().gui_get_hovered_control() == null
 	var command := controls.read(move,aim,click)
+	if Session.Bath.bathing(s): command={"move":Vector2.ZERO}
+	couch.step(s,field,dt)
 	var response := session.step(dt,command)
+	session.eco.timber.step(session,dt)
 	if s.mode != "arena" and Engine.get_physics_frames() % 15 == 0 and hud.quiet():
 		var line := Guide.cue(s,_keys,controls.gamepad,controls.touch)
 		if line:
@@ -1183,6 +1459,11 @@ func _physics_process(dt: float) -> void:
 func _process(dt: float) -> void:
 	if _quitting:
 		return
+	if lan.active:
+		if link_panel.guest_controls():
+			lan.feed(Input.get_vector("ed_left","ed_right","ed_up","ed_down"),controls.held("attack"),controls.held("guard"))
+		lan.poll(s,couch,paused())
+	if link_panel.visible:link_panel.refresh()
 	if pages.update_downloading and not stack.is_empty() and stack.back() == "root:updates" and is_instance_valid(folio.content):
 		var progress := folio.content.get_node_or_null("DownloadProgress") as ProgressBar
 		if progress:
@@ -1201,6 +1482,8 @@ func _draw_arena() -> void:
 		session.arena.draw(stage,s,get_viewport().get_visible_rect().size,actors,controls.reduced)
 
 func _render(dt: float) -> void:
+	if is_instance_valid(creator) and creator.visible:
+		return
 	# Shrine-completion guidance belongs only to the floor where it was issued.
 	var location := "%s|%s|%d" % [s.mode,s.place,s.floor_no]
 	if _toast_location != "" and location != _toast_location:
@@ -1219,28 +1502,44 @@ func _render(dt: float) -> void:
 	field.visible = not solo
 	hud.visible = not solo and free
 	if solo:
+		hud.relief.hide()
+		session.arena.present_3d(stage,s,get_viewport().get_visible_rect().size,controls.reduced,field.use_3d)
 		stage.queue_redraw()
 		return
 	if free:
 		_target()
 	var fishing: bool = not stack.is_empty() and stack.back() == "eco:fish" and folio.visible
+	var sheet := str(stack.back()) if not stack.is_empty() and folio.visible else ""
+	field.kitchen_route = sheet if field.use_3d and KitchenStage.active(s,sheet) else ""
+	field.kitchen_dt = dt
+	field.water_route = sheet if field.use_3d and sheet.begins_with("water:") else ""
+	field.water_dt = dt
+	field.pantry_open = field.use_3d and sheet.begins_with("pantry:") and preload("res://craft/pantry.gd").available(s)
+	field.family_open = field.use_3d and sheet.begins_with("family:") and s.mode=="room" and s.place=="home"
+	field.yard_open = field.use_3d and sheet.begins_with("stable:") and Session.Paddock.near_yard(s)
+	field.bedside = sheet=="root:rest" and field.use_3d and Homelife.available(s)
 	field.angling.update(s,fishing,dt)
 	field.valve_board = not stack.is_empty() and stack.back() == "puzzle:shrine" and folio.visible and folio._source_data.get("bank_view",false)
 	field.service_board = not stack.is_empty() and stack.back()=="social:tavern" and folio.visible and folio._source_data.get("beside_world",false)
 	field.update_service(s,dt)
 	field.update_valves(s,dt,controls.reduced)
-	if fishing or field.valve_board or field.service_board:
+	if fishing or field.valve_board or field.service_board or field.bedside or field.pantry_open or field.family_open or field.yard_open or not field.water_route.is_empty() or not field.kitchen_route.is_empty():
 		var edge := folio.book.position
 		var viewport_size := get_viewport().get_visible_rect().size
 		field.interaction_center = Vector2(edge.x,viewport_size.y)*0.5 if viewport_size.x >= viewport_size.y else Vector2(viewport_size.x,edge.y)*0.5
 	field.refresh(s,target,build,cursor,preview == "",controls.reduced)
+	couch.draw(s,field,controls.reduced)
 	if not free:
 		return
 	while not s.messages.is_empty():
 		hud.toast(s.messages.pop_front())
 	var title: String = Session.REGIONS[s.region]
 	var prompt := ""
-	var warning := session.eco.status(s)
+	var warning := Session.Wilds.status(s)
+	var illness := Session.Clinic.status(s)
+	if illness and Session.Wilds.hazard(s).is_empty():warning=illness
+	if warning.is_empty(): warning = session.eco.status(s)
+	elif s.exposure>70: warning+=" · Exposure %d%%"%roundi(s.exposure)
 	var objective := session.story.objective(s)
 	var track: String = s.flags.get("pin","")
 	if track == "":
@@ -1250,8 +1549,17 @@ func _render(dt: float) -> void:
 		track = "shadow_exit"
 		objective = "Return through the gate at the crossroads"
 	elif s.mode == "room":
-		title = {"home":"Farmhouse","shop":"Provisions","tavern":"Rusty Tankard"}[s.place]
-		track = "hearth" if track == "hearth" else "exit"
+		title = {"home":"Farmhouse","shop":"Provisions","tavern":"Rusty Tankard"}.get(s.place,Session.Crossings.title(s.place))
+		if Session.Crossings.STOPS.has(s.place):
+			track = Session.Crossings.STOPS[s.place][1][0]
+			objective = str(Session.Crossings.STOPS[s.place][1][1])
+			if s.place=="starport":
+				title = Session.Crossings.SKIES[s.flags.get("sky_destination",0)]
+				if Session.Watch.active(s):
+					track=Session.Watch.station(s)
+					objective=Session.Watch.objective(s)
+		else:
+			track = "hearth" if track == "hearth" else "exit"
 	elif s.mode == "dungeon":
 		var dungeon := s.place.trim_prefix("dungeon")
 		title = (str(Terrain.DUNGEONS[int(dungeon)]) if dungeon.is_valid_int() else s.place.capitalize()) + "  ·  %d" % s.floor_no
@@ -1292,10 +1600,46 @@ func _render(dt: float) -> void:
 		warning = preview if preview != "" else "Ready   ·   " + str(cursor)
 		vector = Vector2.ZERO
 	elif target:
-		prompt = "%s    %s" % [_keys.interact,target.name]
+		var verb: String = session.eco.timber.label(s) if target.id=="tree" else target.name
+		if target.id=="bed" and Homelife.quilt(s)>0:
+			verb = Homelife.QUILTS[Homelife.quilt(s)]+" bed"
+		prompt = "%s    %s" % [_keys.interact,verb]
 		if targets.size() > 1:
 			prompt += "     ·     %s  %d/%d" % [_keys.next,_choice%targets.size()+1,targets.size()]
 	if s.battle.aggro and warning == "":
 		warning = "Watch the marked ground." if controls.touch else "%s strike   ·   %s guard   ·   %s roll" % [_keys.attack,_keys.guard,_keys.dodge]
 	hud.progress = clampf(float(s.xp) / session.mark.next_xp(s),0.0,1.0) if s.level < 50 else 1.0
+	if touch_platform:
+		var focus := "npc" if target.get("kind","")=="npc" else str(target.get("id",""))
+		touch.show_context(s.weapon,"build" if build else focus)
+		prompt = prompt.replace("     ·     "," · ").replace("    ","  ")
+	if Session.Watch.in_reach(s):
+		prompt=_keys.interact+"  ·  Pulse shield"
 	hud.refresh(s,title,vector,objective,prompt,warning,dt)
+	hud.relief.sync(s,session.world,track,hud._region,hud._mobile,controls.reduced,
+		field.use_3d and not hud._compact and build.is_empty() and not hud._alert.visible,hud._text)
+
+func _lan_available() -> bool:
+	return field.use_3d and OS.has_feature("pc") and not OS.has_feature("mobile") and not OS.has_feature("web")
+
+func _lan_host(address: String) -> void:
+	if link_panel.visible and _lan_available() and not lan.active:
+		lan.host(s,couch,address)
+		link_panel.refresh.call_deferred()
+
+func _lan_join(address: String, code: String) -> void:
+	if link_panel.visible and _lan_available() and not lan.active and not couch.enabled:
+		lan.join(address,code)
+		link_panel.refresh.call_deferred()
+
+func _lan_disconnect() -> void:
+	lan.stop()
+	link_panel.refresh.call_deferred()
+
+func _leave_link() -> void:
+	if lan.active and not lan.hosting: lan.stop()
+	if link_panel.visible: link_panel.close()
+
+func _exit_tree() -> void:
+	lan.stop()
+	couch.stop()

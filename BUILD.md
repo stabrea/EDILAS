@@ -8,7 +8,7 @@ Use `./export-local mac` on Apple Silicon. Set `GODOT_TEMPLATES` to the template
 
 ## Android
 
-The local packaging script expects the Godot editor and release template, Android SDK build tools 36.1.0, current command-line tools and a JDK. Run `./export-android --tools /path/to/tools --keydir /path/to/private-directory --version-code 2 --version-name 1.0.1` with your own build paths and version. See the script for the required layout. Keep signing files outside the checkout. Choose a separate package ID for an independent build.
+The local packaging script expects the Godot editor and release template, Android SDK build tools 36.1.0, current command-line tools and a JDK. Run `./export-android --tools /path/to/tools --keydir /path/to/private-directory --version-code 3 --version-name 1.1.0` with your own build paths and version. See the script for the required layout. Keep signing files outside the checkout. Choose a separate package ID for an independent build.
 
 ## Releases
 

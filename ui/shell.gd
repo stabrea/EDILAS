@@ -4,14 +4,18 @@ const F = preload("res://ui/folio.gd")
 const TitleMenu = preload("res://title/menu.gd")
 const Touch = preload("res://ui/touch.gd")
 const State = preload("res://core/state.gd")
+const Nutrition = preload("res://journey/nutrition.gd")
+const Vitals = preload("res://ui/vitals.gd")
+const Stock = preload("res://craft/stock.gd")
 const MIST := Color("#0a1c23ec")
 const PARCHMENT := Color("#fbe6b8")
-const SEASONS := ["Spring","Summer","Autumn","Winter"]
 const TOOLS := ["inventory","gear","craft","build","map","journal","mark","pause"]
 const GLYPHS := ["bag","gear","craft","build","map","journal","mark","settings"]
+const TOUCH_NAMES := ["Bag","Gear","Craft","Build","Map","Journal","Mark","Pause"]
 signal action(id: String)
 signal notice_requested(text: String)
 var _menu: TitleMenu
+var relief := preload("res://ui/relief_map.gd").new()
 var _tools: HBoxContainer
 var _tool_scroll: ScrollContainer
 var _tool_prev: Button
@@ -19,6 +23,13 @@ var _tool_next: Button
 var _held: Button
 var _held_id := ""
 var _held_art: Texture2D
+var _vitals: Vitals
+var _meal: Button
+var _meal_art: Texture2D
+var _quick_id := ""
+var _fullness := 100.0
+var _region := Rect2()
+var _status := Rect2()
 var _task: Label
 var _prompt: Button
 var _text: Label
@@ -30,8 +41,6 @@ var _title := true
 var _title_settings: Button
 var _mobile := false
 var _compact := false
-var _compact_safe := Rect2()
-var _compact_scale := 1.0
 var _theme_scale := 1.0
 var _goal := Vector2.ZERO
 var _heading := ""
@@ -56,9 +65,24 @@ static func glass_style(fill: Color, line: Color, inset: int = 0) -> StyleBoxFla
 	return style
 
 func setup(icons: RefCounted) -> void:
+	add_child(relief)
+	relief.map_requested.connect(_press.bind("map"))
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	_icons = icons
+	_vitals = Vitals.new(get_theme_default_font(),icons)
+	_meal = Button.new()
+	_meal.name = "QuickSnack"
+	_meal.flat = true
+	_meal.focus_mode = FOCUS_NONE
+	_meal.mouse_default_cursor_shape = CURSOR_POINTING_HAND
+	_meal.pressed.connect(_press.bind("eat_quick"))
+	_meal.mouse_entered.connect(queue_redraw)
+	_meal.mouse_exited.connect(queue_redraw)
+	for style: String in ["normal","hover","pressed"]:
+		_meal.add_theme_stylebox_override(style,StyleBoxEmpty.new())
+	add_child(_meal)
+	_meal.hide()
 	_held = Button.new()
 	_held.flat = true
 	_held.expand_icon = true
@@ -74,7 +98,7 @@ func setup(icons: RefCounted) -> void:
 	add_child(_menu)
 	_tool_scroll = ScrollContainer.new()
 	_tool_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	_tool_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tool_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	_tool_scroll.follow_focus = true
 	add_child(_tool_scroll)
 	_tools = HBoxContainer.new()
@@ -143,8 +167,23 @@ func _layout_in(safe: Rect2) -> void:
 		_layout_compact(safe,pixel_scale)
 		return
 	_compact = false
-	_held.position = Vector2(28,21)
-	_held.size = Vector2(160,108 if _mobile else 40)*minf(_theme_scale,1.35)
+	var inset := minf(22.0,safe.size.x*0.05)
+	var available := maxf(1.0,safe.size.x-inset*2.0)
+	var scale_ui := minf(_theme_scale,1.35)
+	var status_w := minf(366*scale_ui,maxf(available*0.43,minf(available*0.8,270)))
+	var top := minf(20.0,safe.size.y*0.04)
+	var status_h := minf(120.0*minf(scale_ui,1.18),safe.size.y*0.24)
+	_status = Rect2(safe.position+Vector2(inset,top),Vector2(status_w,status_h))
+	var snack_w := minf(status_w*0.32,maxf(status_w*0.24,108.0 if _mobile else 72.0))
+	_held.position = _status.position
+	_held.size = Vector2(_status.size.x-snack_w,_status.size.y)
+	_meal.position = Vector2(_held.get_rect().end.x,_status.position.y)
+	_meal.size = Vector2(snack_w,_status.size.y)
+	var gap := minf(12.0,available*0.02)
+	var right_w := minf(305*scale_ui,maxf(1.0,available-status_w-gap))
+	_region = Rect2(Vector2(safe.end.x-inset-right_w,_status.position.y),Vector2(right_w,68*minf(scale_ui,1.18)))
+	var middle := _region.position.x-_status.end.x-2*gap
+	var top_quest := _mobile and middle>=265.0
 	if not _title:
 		_tool_scroll.show()
 	for label: Label in [_task,_text,_alert]:
@@ -155,13 +194,16 @@ func _layout_in(safe: Rect2) -> void:
 	for detail: Button in _notice_buttons:
 		detail.hide()
 	for label: Label in [_task,_text,_alert]:
-		label.add_theme_font_size_override("font_size",roundi(17*_theme_scale))
+		var pts := roundi(16*_theme_scale) if top_quest and label==_task else roundi(17*_theme_scale)
+		if label.get_theme_font_size("font_size")!=pts:
+			label.add_theme_font_size_override("font_size",pts)
 	_prompt.add_theme_font_size_override("font_size",roundi(18*_theme_scale))
 	var tool_side := Touch.toolbar_side(safe) if _mobile else 50.0
 	var tool_button_width := tool_side if _mobile else 70.0
 	for button: Button in _buttons:
 		var wanted := Vector2(tool_button_width,tool_side)
 		if button.custom_minimum_size != wanted:
+			button.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP if _mobile and tool_side>=78.0 else VERTICAL_ALIGNMENT_CENTER
 			button.custom_minimum_size = wanted
 	var full_width := tool_button_width * TOOLS.size() + 4.0 * (TOOLS.size()-1)
 	var overflowing := full_width > safe.size.x-16.0
@@ -179,15 +221,30 @@ func _layout_in(safe: Rect2) -> void:
 	_tool_scroll.position = Vector2(start_x+(tool_side+4.0 if overflowing else 0.0),y).round()
 	_tool_next.position = Vector2(_tool_scroll.position.x+tool_width+4.0,y).round()
 	# Keep messages within the usable horizontal area, even in narrow windows.
-	var inset := minf(22.0,safe.size.x*0.05)
-	var available := maxf(1.0,safe.size.x-inset*2.0)
-	_task.position = Vector2(safe.position.x+inset,safe.position.y+145.0)
-	_task.size = Vector2(minf(clampf(350*_theme_scale,350,490),available),0)
-	_alert.size = Vector2(minf(390.0,available),0)
-	_alert.position = Vector2(safe.end.x-inset-_alert.size.x,safe.position.y+96.0)
-	_text.size = Vector2(minf(available,clampf(safe.size.x-675*minf(_theme_scale,1.35),minf(240.0,available),680.0)),0)
-	_text.position = Vector2(safe.position.x+(safe.size.x-_text.size.x)*0.5,safe.position.y+24.0).round()
+	# Set the wrap width once per frame. Reflowing through a different width
+	# first can leave a foldable with the previous, shorter line count.
+	if top_quest:
+		var quest_width := minf(middle,640.0)
+		_task.position = Vector2((_region.position.x+_status.end.x-quest_width)*0.5,_status.position.y).round()
+		_task.size = Vector2(quest_width,0)
+	else:
+		_task.position = Vector2(_status.position.x,_status.end.y+gap)
+		_task.size = Vector2(status_w,0)
+	_task.size.y = _task.get_combined_minimum_size().y
+	_alert.size = Vector2(right_w,0)
+	var toast_in_middle := middle >= 232.0
+	_text.size = Vector2(minf(680.0,middle) if toast_in_middle else right_w,0)
+	_text.position = Vector2((_region.position.x+_status.end.x-_text.size.x)*0.5,_status.position.y).round() if toast_in_middle else Vector2(_region.position.x,_region.end.y+gap)
+	_alert.position = Vector2(_region.position.x,(_text.get_rect().end.y if _text.visible and not toast_in_middle else _region.end.y)+gap)
 	_prompt.size = _prompt.get_combined_minimum_size()
+	if top_quest:
+		_text.position.y = (_task.get_rect().end.y+gap if _task.visible else _status.position.y)
+	if _mobile:
+		var reserve := 2.0*(18.0+3.2*108.0+gap)
+		var lane := maxf(144.0,safe.size.x-reserve)
+		_prompt.clip_text = true
+		_prompt.size.x = minf(lane,_prompt.size.x)
+		_prompt.accessibility_name = _prompt.text.strip_edges()
 	_prompt.position = Vector2(safe.position.x+(safe.size.x-_prompt.size.x)*0.5,_tool_scroll.position.y-10.0-_prompt.size.y).round()
 	queue_redraw()
 
@@ -197,16 +254,17 @@ func _layout_compact_title(safe: Rect2, pixel_scale: float) -> void:
 func _layout_compact(safe: Rect2, pixel_scale: float) -> void:
 	pixel_scale = minf(pixel_scale,minf(safe.size.x/200.0,safe.size.y/100.0))
 	_compact = true
-	_compact_safe = safe
-	_compact_scale = pixel_scale
 	_tool_scroll.hide()
 	_tool_prev.hide()
 	_tool_next.hide()
 	var edge := 4.0 * pixel_scale
 	var left_width := 96.0 * pixel_scale
-	var status_width := (166.0 if not mark_points_text().is_empty() else 130.0) * pixel_scale
+	var status_width := (176.0 if not mark_points_text().is_empty() else 150.0) * pixel_scale
 	_held.position = safe.position + Vector2(4,4)*pixel_scale
-	_held.size = Vector2(status_width,48*pixel_scale)
+	_held.size = Vector2(status_width-48*pixel_scale,48*pixel_scale)
+	_meal.position = Vector2(_held.get_rect().end.x,_held.position.y)
+	_meal.size = Vector2.ONE*48*pixel_scale
+	_status = _held.get_rect().merge(_meal.get_rect())
 	var right_x := safe.position.x + status_width + 2.0*edge
 	var right_width := maxf(1.0,safe.end.x - edge - right_x)
 	var font_px := roundi(11.0 * maxf(1.0,_theme_scale/1.5) * pixel_scale)
@@ -236,7 +294,7 @@ func _layout_compact(safe: Rect2, pixel_scale: float) -> void:
 		detail.visible = label.visible and not label.text.is_empty()
 	_prompt.add_theme_font_size_override("font_size",font_px)
 	_prompt.size = Vector2(left_width,0)
-	_prompt.position = Vector2(safe.position.x+edge,safe.position.y+46.0*pixel_scale)
+	_prompt.position = Vector2(safe.position.x+edge,_status.end.y+pixel_scale)
 	queue_redraw()
 
 func _notice_label_input(event: InputEvent, label: Label) -> void:
@@ -255,8 +313,10 @@ func _press(id: String) -> void:
 	action.emit(id)
 
 func show_title(resume: bool, factor: float, location: String = "") -> void:
+	relief.hide()
 	_title = true
 	_held.hide()
+	_meal.hide()
 	_s = null
 	_theme_scale = factor
 	_queue.clear()
@@ -283,16 +343,28 @@ func play(factor: float, keys: Dictionary, mobile: bool = false) -> void:
 	_mobile = mobile
 	_title = false
 	_held.show()
+	_meal.show()
 	_menu.hide()
 	_theme_scale = factor
 	_tool_scroll.show()
 	for n: int in TOOLS.size():
 		_buttons[n].custom_minimum_size = Vector2(108,108) if mobile else Vector2(70,50)
-		_buttons[n].add_theme_font_size_override("font_size",22 if mobile else 15)
+		_buttons[n].add_theme_font_size_override("font_size",20 if mobile else 15)
 		_buttons[n].add_theme_constant_override("icon_max_width",36 if mobile else 26)
+		_buttons[n].icon_alignment = HORIZONTAL_ALIGNMENT_CENTER if mobile else HORIZONTAL_ALIGNMENT_LEFT
+		_buttons[n].vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP if mobile else VERTICAL_ALIGNMENT_CENTER
+		_buttons[n].clip_text = mobile
+		_buttons[n].expand_icon = mobile
+		_buttons[n].accessibility_name = TOUCH_NAMES[n]
+		if mobile:
+			_buttons[n].add_theme_stylebox_override("normal",glass_style(Color("#0a202ad9"),Color("#8ea79a85"),6))
+		else:
+			_buttons[n].add_theme_stylebox_override("normal",F.box(Color("#193840e8"),Color("#667e75"),1,10))
 		var key: String = keys.get(TOOLS[n],"")
 		# Long controller routes remain readable in tooltips and do not imply a button exists.
 		_buttons[n].text = "Menu" if key.begins_with("Start >") else ("Esc" if key == "Escape" else (key if key in ["D-down","D-up"] else (key.left(4) if key.length() > 2 else key)))
+		if mobile and key in ["Bag","Gear","Craft","Build","Map","Journal","Mark menu","Pause"]:
+			_buttons[n].text = TOUCH_NAMES[n]
 		_buttons[n].tooltip_text = "%s  ·  %s" % [TOOLS[n].capitalize(), key]
 		if TOOLS[n] == "mark":
 			_mark_key_text = _buttons[n].text
@@ -332,7 +404,14 @@ func refresh(s: State, title: String, goal: Vector2, objective: String, prompt: 
 		_held_id = s.weapon
 		_held_art = _icons.get_icon(s.weapon)
 		_held.tooltip_text = "Held: %s  ·  Open pack" % s.weapon.capitalize()
-		_held.accessibility_name = _held.tooltip_text
+	_fullness = Nutrition.level(s)
+	_quick_id = Nutrition.quick_item(s)
+	var preview := Nutrition.future_item(s) if _quick_id.is_empty() else _quick_id
+	_meal_art = _icons.get_icon(preview if not preview.is_empty() else "stew")
+	_held.accessibility_name = "Level %d, %s, %d gold. Health %s, stamina %s. Open pack." % [s.level,Stock.title(s.weapon),s.gold,Vitals.hp_text(s.hp,s.max_hp),Vitals.hp_text(s.stamina,s.max_stamina)]
+	var snack := "Eat "+Stock.title(_quick_id) if not _quick_id.is_empty() else "Snack · "+Stock.title(preview) if not preview.is_empty() else "No quick snack"
+	_meal.accessibility_name = "%s · %d%% full" % [snack,ceili(_fullness)]
+	_meal.tooltip_text = "" if _mobile else _meal.accessibility_name
 	if _buttons.size() > 6:
 		var cue := mark_points_text()
 		_buttons[6].text = _mark_key_text + (" +%d" % int(s.mark.get("points",0)) if not cue.is_empty() else "")
@@ -341,7 +420,9 @@ func refresh(s: State, title: String, goal: Vector2, objective: String, prompt: 
 	_goal = goal
 	_target = objective
 	_task.visible = objective != ""
-	_task.text = objective
+	# Keep a route instruction together with its distance, especially on a foldable.
+	# Compact notices remain one line with the complete wording in their detail view.
+	_task.text = objective if _mobile and Touch.compact_window() else objective.replace("   ·   via passages   ·   ","\nVia passages  ·  ")
 	_prompt.visible = prompt != ""
 	_prompt.text = "   " + prompt + "   "
 	_alert.visible = warning != ""
@@ -375,26 +456,7 @@ func _draw() -> void:
 		_draw_compact()
 		return
 	var factor := minf(_theme_scale,1.35)
-	var p := roundi(16*factor)
-	_frame(Rect2(22,20,310*factor,112))
-	if _held_art:
-		draw_texture_rect(_held_art,Rect2(Vector2(31,25),Vector2.ONE*28*factor),false)
-	_phrase(Vector2(32+36*factor,48),"Lv. %d   ·   %s" % [_s.level,_s.weapon.capitalize()],PARCHMENT,p)
-	_phrase(Vector2(22,48),"%d g" % _s.gold,F.GOLD,p,HORIZONTAL_ALIGNMENT_RIGHT,292*factor)
-	for i: int in 2:
-		var current := _s.hp if i == 0 else _s.stamina
-		var cap := _s.max_hp if i == 0 else _s.max_stamina
-		var tint := Color("#ed8064") if i == 0 else Color("#6ac6b5")
-		var y := 67 + i*31
-		_phrase(Vector2(38,y+9),"HP" if i == 0 else "SP",PARCHMENT,p)
-		var bar := Rect2(38+34*factor,y-4,146*factor,11)
-		draw_rect(bar,Color("#384441"))
-		bar.size.x = floorf(bar.size.x*clampf(current/maxf(cap,1.0),0,1))
-		draw_rect(bar,tint)
-		draw_rect(Rect2(bar.position,Vector2(bar.size.x,2)),Color(1,1,1,0.3))
-		_phrase(Vector2(22,y+9),"%d/%d" % [ceili(current),int(cap)],PARCHMENT,p-1,HORIZONTAL_ALIGNMENT_RIGHT,292*factor)
-	draw_rect(Rect2(38,122,279*factor,3),Color("#384441"))
-	draw_rect(Rect2(38,122,279*factor*progress,3),F.GOLD)
+	_paint_status()
 	var effects: Dictionary = _s.craft.get("buffs",{})
 	if not effects.is_empty():
 		var x := 22
@@ -406,10 +468,8 @@ func _draw() -> void:
 				draw_texture_rect(item,Rect2(x+4,y+8,32,32),false)
 				_phrase(Vector2(x+36,y+30),"%ds" % ceili(effect.get("left",0)),PARCHMENT,14)
 				x += 85
-	var right := 305*factor
-	_frame(Rect2(size.x-right-22,20,right,68))
-	_phrase(Vector2(size.x-right-22,47),_heading,F.GOLD,p+1,HORIZONTAL_ALIGNMENT_CENTER,right)
-	_phrase(Vector2(size.x-right-22,73),"%s %d  ·  %02d:%02d  ·  %s" % [SEASONS[((_s.day-1)/7)%4],(_s.day-1)%7+1,_s.minute/60,_s.minute%60,_s.weather.capitalize()],F.SILVER,p-1,HORIZONTAL_ALIGNMENT_CENTER,right)
+	_frame(_region)
+	_vitals.clock(self,_s,_region,_heading,factor)
 	if _goal.length() > 80 and _target != "":
 		var u := _goal.normalized()
 		var axis := u.orthogonal()
@@ -418,21 +478,12 @@ func _draw() -> void:
 		draw_colored_polygon(vertices,F.GOLD)
 		draw_polyline(PackedVector2Array([vertices[0],vertices[1],vertices[2],vertices[3],vertices[0]]),F.INK,2)
 
+func _paint_status() -> void:
+	_frame(_status)
+	_vitals.paint(self,_s,_held.get_rect(),_held_art,_meal,_fullness,_quick_id,_meal_art,progress,_compact,mark_points_text())
+
 func _draw_compact() -> void:
-	var k := _compact_scale
-	var start := _compact_safe.position + Vector2(4,4)*k
-	var cue := mark_points_text()
-	var frame := Rect2(start,Vector2(166 if not cue.is_empty() else 130,38)*k)
-	_frame(frame)
-	if _held_art:
-		draw_texture_rect(_held_art,Rect2(start+Vector2(3,6)*k,Vector2.ONE*28*k),false)
-	start.x += 34*k
-	var pts := roundi(10.0*k)
-	_phrase(start + Vector2(5,15)*k,"HP %d/%d" % [ceili(_s.hp),int(_s.max_hp)],PARCHMENT,pts)
-	_phrase(start + Vector2(5,31)*k,"SP %d/%d" % [ceili(_s.stamina),int(_s.max_stamina)],PARCHMENT,pts)
-	if not cue.is_empty():
-		_phrase(start + Vector2(100,15)*k,"Mark",F.GOLD,roundi(10.0*k))
-		_phrase(start + Vector2(100,31)*k,"+%d" % int(_s.mark.points),F.GOLD,roundi(10.0*k))
+	_paint_status()
 	if _goal.length() > 80 and _target != "":
 		var u := _goal.normalized()
 		var axis := u.orthogonal()
