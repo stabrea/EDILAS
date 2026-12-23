@@ -116,6 +116,7 @@ static func _calibrated(book: Dictionary) -> bool:
 	return n[0]>0 and n[1]>0
 
 static func valid(flags: Dictionary) -> bool:
+	if flags.has(RUN) and (flags[RUN] is not int or flags[RUN] not in [0,1,2,3,HOME]):return false
 	if not flags.has(KEY): return true
 	var b: Variant = flags[KEY]
 	if b is not Dictionary or b.size()!=5 or b.get("rev") is not int: return false
@@ -189,20 +190,94 @@ static func _card(title: String,body: String,rows: Array) -> Dictionary:
 	rows.append({"id":"back","label":"Back","icon":"return"})
 	return {"title":title,"body":body,"rows":rows}
 
+# Two receivers, one missing courier. This log is independent of biological
+# classifications, so existing plates, gifts and earned ranks remain valid.
+const RUN := "post_tern"
+const HOME := 7
+const Watch = preload("res://journey/contact.gd")
+
+static func _receiver(s: State) -> int:
+	if s.mode!="room" or s.place!="starport" or not s.near("signal_array") or s.hp<=0: return -1
+	var stop: Variant=s.flags.get("sky_destination",0)
+	if stop is not int or stop not in [0,1,2] or Watch.active(s):return -1
+	return stop
+
+static func _guide(record: int, stop: int) -> String:
+	if record==HOME:return "From Ivo · “First parcel on my route is yours.”"
+	if record==3:return "Match the two signals in Haven orbit." if stop else "Find the first shared beat."
+	if record==0 and stop==0:return "Check the signal array at Lys and Orison."
+	if stop and (record & stop)==0:return "Read the pulse beside the ringed planet."
+	return "Next signal · "+("Orison" if record==1 else "Lys")
+
+static func _courier(s:State,stop:int) -> Dictionary:
+	var data:Array[Dictionary]=[]
+	if stop<0:return _card("The lost courier","Return to the signal array.",data)
+	var state:int=s.flags.get(RUN,0)
+	var stamp:="tern:%d:%d:%d:"%[s.day,state,stop]
+	var line:=_guide(state,stop)
+	if state==HOME:
+		line="“Those yellow lights led me through the rings. Your grandmother used to leave one burning too.”   ·   Ivo"
+	elif stop==0 and state==3:
+		line="Lys flashes every two beats. Orison flashes every three. Which beat lights both first?"
+		for beat in [4,5,6]:
+			data.append(s.row(stamp+str(beat),"Beat "+str(beat),"Send the homing pulse.","lightning"))
+	elif stop and (state & stop)==0:
+		line="“Tern to Haven. My compass is dark. Can you still see me?”"
+		data.append(s.row(stamp+"listen","Track the pulse","Every second beat" if stop==1 else "Every third beat","moon"))
+	else:
+		line="Ivo’s ship has lost its bearing. "+line
+	var result:=_card("The lost courier",line,data)
+	result.diagram=[
+		{"label":"Lys","value":"2 · 4 · 6" if state&1 else "—","active":bool(state&1)},
+		{"label":"Orison","value":"3 · 6 · 9" if state&2 else "—","active":bool(state&2)},
+		{"label":"Haven","value":"Safe" if state==HOME else "Return" if state==3 else "—","active":state==HOME}
+	]
+	return result
+
+static func _send(s: State, id: String) -> String:
+	var stop:=_receiver(s)
+	if stop<0:return ""
+	var found:=false
+	for row:Dictionary in _courier(s,stop).rows:
+		if row.id==id:found=true
+	if not found:return ""
+	var before:int=s.flags.get(RUN,0)
+	if stop>0:
+		s.flags[RUN]=before|stop
+		s.notify(("Lys  ·  2 beats" if stop==1 else "Orison  ·  3 beats")+"     "+_guide(before|stop,stop))
+		s.sound("pick")
+	elif id.get_slice(":",4)=="6":
+		if not s.trade({},{"crystal":1},0):
+			s.notify("Make room for Ivo’s crystal and retry.")
+			return ""
+		s.flags[RUN]=HOME
+		s.award("exploration",30)
+		s.sound("quest")
+		s.notify("Tern docked  ·  1 crystal and 30 exploration")
+	else:
+		s.notify("No lock. Look for a number in both lines.")
+		return ""
+	return "close"
+
 func panel(s: State,page: String) -> Dictionary:
 	if not valid(s.flags):
 		return _card("Field journal","The index is damaged. No entries were changed.",[])
 	var b: Dictionary = s.flags.get(KEY,_blank())
 	var rows: Array[Dictionary] = []
 	var progress := _progress(b)
+	if page=="tern":return _courier(s,_receiver(s))
 	if page=="signal":
+		var stop:=_receiver(s)
+		if stop>=0:
+			var state:int=s.flags.get(RUN,0)
+			rows.append(s.row("page:tern","Ivo’s letter" if state==HOME else "The lost courier",_guide(state,stop),"moon"))
 		var here := _site(s)
 		if _offer(s,b,here):
 			var site := "Lys" if here=="veil" else "Orison"
 			if not b.baseline.has(here):
-				rows.append(_button(s,b,here,"shade","Cover the lens","Record an empty frame.","veil_cloak"))
+				rows.push_front(_button(s,b,here,"shade","Cover the lens","Record an empty frame.","veil_cloak"))
 				return _card(site,"Mira on the wire  ·  “First, rule out a scratch in the glass.”",rows)
-			rows.append(_button(s,b,here,"record","Open the shutter twice","Compare both exposures with the empty frame.","crystal"))
+			rows.push_front(_button(s,b,here,"record","Open the shutter twice","Compare both exposures with the empty frame.","crystal"))
 			return _card(site,"The covered plate is clear. Something crosses the light.",rows)
 		var prompt := _next(s,b)
 		if b.surveys.has(here): prompt = "Plates already filed. "+prompt
@@ -259,6 +334,7 @@ func panel(s: State,page: String) -> Dictionary:
 func act(s: State,id: String) -> String:
 	if not valid(s.flags) or s.hp<=0 or s.day<1 or s.day>2147483646: return ""
 	var b: Dictionary = s.flags.get(KEY,_blank())
+	if id.begins_with("tern:"):return _send(s,id)
 	var p := id.split(":")
 	if p.size()!=5 or p[0]!="study" or p[1]!=str(b.rev) or p[2]!=str(s.day) or not PLATES.has(p[3]): return ""
 	var kind := p[3]

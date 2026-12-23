@@ -48,7 +48,7 @@ func sync(s: State, rod: RefCounted, reduced: bool, camera: Camera3D, world: Ref
 	var pole := rod as Angling
 	var fishing := pole != null and (pole.active or pole.landing > 0.0)
 	var t := 0.0 if reduced else s.elapsed
-	var key := hash([s.get_instance_id(),s.mode,s.weather,s.day,s.minute,s.region,
+	var key := hash([s.get_instance_id(),s.mode,s.place,s.weather,s.day,s.minute,s.region,
 		floori(t*24.0),camera.size,reduced,s.depleted.size(),s.blocks.size(),
 		Vector2i(s.pos.round()) if reduced else Vector2i.ZERO])
 	if not fishing and key == _last:
@@ -79,9 +79,13 @@ func sync(s: State, rod: RefCounted, reduced: bool, camera: Camera3D, world: Ref
 		_plants.clear()
 		_grove.clear()
 		_lanes.clear()
+	if s.mode=="room" and s.place=="tavern" and not reduced:
+		_hot_supper(t)
 	if s.mode=="room" and not panes.is_empty():
 		_window_light(s,t,reduced)
-	if not reduced and (s.mode != "field" or s.weather not in ["rain","storm","snow","drizzle"]):
+	if s.mode=="room" and s.place=="rainmarket" and not reduced:
+		if s.weather in ["rain","storm","snow","drizzle"]:_storm(s,t)
+	elif not reduced and (s.mode != "field" or s.weather not in ["rain","storm","snow","drizzle"]):
 		_motes(s,t)
 	if _open:
 		_batch.surface_end()
@@ -503,6 +507,25 @@ func _motes(s: State,t: float) -> void:
 		_glint(p,0.019,0.029,Color(ember,intensity))
 		if night or inside:
 			_glint(p,0.059,0.059,Color(ember,intensity*0.16))
+
+# Steam rises from the four soup bowls. Ribbon width and opacity are
+# continuous along the wisp to avoid a ring of intersecting billboards.
+func _hot_supper(t:float)->void:
+	for table:float in [-5.0,-3.0,3.0,5.0]:
+		for j in 2:
+			var phase:=t*1.73+table*2.32+4.1*j
+			var last:=Vector3(table,0.93,1.887)
+			var wing:=_camera.x*.009
+			for i in range(1,10):
+				var u:=float(i)/9.0
+				var bend:=sin(phase-u*5.64)*u*.066
+				var end:=Vector3(table-.025+j*.053+bend,.935+u*(.414+.057*sin(phase)),1.887+.03*u*sin(u*4.0+phase))
+				var w:=_camera.x*(.012+.061*u)
+				var ink:=Color("#ffe5c0",.093*pow(1.0-u,1.17)*(.83+.17*sin(phase+u*4)))
+				_tri(last-wing,last+wing,end+w,ink)
+				_tri(last-wing,end+w,end-w,ink)
+				last=end
+				wing=w
 
 func _chimneys(s: State,world: RefCounted,t: float) -> void:
 	for site: Dictionary in world.anchors:

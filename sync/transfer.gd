@@ -1,8 +1,9 @@
 extends RefCounted
 ## Opt-in local export and import to a fresh, separate branch.
-## This is not cloud sync, an account system, or a production save importer.
+## Transfer metadata is advisory. Every successful import is a separate copy.
 const Archive = preload("res://core/archive.gd")
 const State = preload("res://core/state.gd")
+const History = preload("res://sync/history.gd")
 var error := ""
 
 func _name_ok(name: String, prefix: String) -> bool:
@@ -95,3 +96,19 @@ func import_bytes(bytes: PackedByteArray, destination_folder: String, destinatio
 		error = "Imported record could not be reopened."
 		return false
 	return true
+
+# Summaries compare the branch a player is about to open with their main
+# record first, or with a second import if no main record matches.
+
+static func comparison(reference: Array, incoming: Array, caption: String) -> String:
+	match History.compare(reference,incoming):
+		"same": return "Same copy as "+caption
+		"newer": return "Later save than "+caption
+		"older": return "Earlier save than "+caption
+		"parallel": return "Separate paths · compare "+caption
+		"unknown": return "Shared journey · order unknown"
+	return ""
+
+static func tag(trail: Array) -> String:
+	if trail.is_empty(): return "Unmarked"
+	return "Journey "+str(trail.back().journey).left(6).to_upper()

@@ -421,6 +421,7 @@ func _personal(s: State, p: PackedStringArray) -> String:
 					s.notify("Bring 1 iron and 1 crystal for the ring.")
 					return ""
 				v.married = true
+				s.flags.vow_day_v1 = s.day
 				reward(s,id,100)
 				s.notify("Every bell in Haven rings for your wedding.")
 			elif v.partner == "":

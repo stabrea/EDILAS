@@ -6,7 +6,19 @@ const KINDS := ["tree","stump","bush","ore","herb","mushroom","roots"]
 static var _meshes: Dictionary = {}
 static var _woodland: StandardMaterial3D
 
-static func make(kind: String, seed_value: int, region: int) -> Node3D:
+static var _sprigs: ImageTexture
+var _canopy := ShaderMaterial.new()
+
+func _init() -> void:
+	_canopy.shader = preload("res://pilgrimage3d/canopy.gdshader")
+	if not _sprigs:
+		_sprigs = _atlas()
+	_canopy.set_shader_parameter(&"sprigs",_sprigs)
+
+func sync(elapsed: float, reduced: bool) -> void:
+	_canopy.set_shader_parameter(&"breeze", Vector2.ZERO if reduced else Vector2(elapsed,1.0))
+
+func make(kind: String, seed_value: int, region: int) -> Node3D:
 	var pivot := Node3D.new()
 	pivot.name = "Woodland" + kind.capitalize()
 	if not KINDS.has(kind):
@@ -29,6 +41,9 @@ static func make(kind: String, seed_value: int, region: int) -> Node3D:
 	var form_mesh := MeshInstance3D.new()
 	form_mesh.name = "Growth"
 	form_mesh.mesh = _meshes[key]
+	if kind in ["tree","bush","roots","stump"]:
+		form_mesh.material_override = _canopy
+		form_mesh.extra_cull_margin = 0.06
 	if kind=="tree":
 		var small := Vector3i(KINDS.find("roots"),biome,form)
 		if not _meshes.has(small):
@@ -44,3 +59,41 @@ static func make(kind: String, seed_value: int, region: int) -> Node3D:
 		form_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pivot.add_child(form_mesh)
 	return pivot
+
+# Draw two small botanical silhouettes once. Each pair of channels stores
+# coverage and premultiplied luminance, preserving leaf edges in mipmaps.
+static func _atlas() -> ImageTexture:
+	var image := Image.create(96,96,false,Image.FORMAT_RGBA8)
+	image.fill(Color(0,0,0,0))
+	for fir: bool in [false,true]:
+		_blade(image,Vector2(48,0),Vector2(48,83),2.5,0.27,fir)
+		var count := 8 if fir else 3
+		for i: int in count:
+			for side: int in [-1,1]:
+				var phase := (float(i)+0.16*side)/count
+				var root := Vector2(48,7+phase*64)
+				var reach := 41.0-phase*(23.0 if fir else 14.0)
+				var tip := root+Vector2(reach*side,18.0+phase*10.0+side*3.0)
+				_blade(image,root,tip,3.7 if fir else 12.5-phase*2.4,0.4+phase*0.11+side*0.024,fir)
+		_blade(image,Vector2(48,64 if fir else 54),Vector2(45,94),5.1 if fir else 11.6,0.54,fir)
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
+
+static func _blade(image: Image,start: Vector2,end: Vector2,width: float,value: float,fir: bool) -> void:
+	var axis := end-start
+	var reach := axis.length()
+	axis /= reach
+	var lower := start.min(end)-Vector2.ONE*width
+	var upper := start.max(end)+Vector2.ONE*width
+	for y in range(maxi(0,floori(lower.y)),mini(96,ceili(upper.y))):
+		for x in range(maxi(0,floori(lower.x)),mini(96,ceili(upper.x))):
+			var delta := Vector2(x,y)-start
+			var t := delta.dot(axis)/reach
+			if t<=0.0 or t>=1.0: continue
+			var lateral := delta.cross(axis)/width
+			var span := sqrt(4.0*t*(1.0-t))*(1.13-0.34*t)
+			if absf(lateral)>span: continue
+			var tone := value+0.12*(t-0.5)+0.045*lateral
+			if not fir and absf(lateral)<0.058: tone+=0.062
+			var old := image.get_pixel(x,y)
+			image.set_pixel(x,y,Color(old.r,old.g,1,tone) if fir else Color(1,tone,old.b,old.a))

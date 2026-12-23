@@ -42,6 +42,15 @@ class PreviewTests(unittest.TestCase):
         self.assertNotIn("Google Play", preset)
         self.assertIn(f'config/custom_user_dir_name="{preview.SAVE}"', (self.stage / "project.godot").read_text())
 
+    def test_lantern_requires_opt_in(self):
+        preview.stage_project(self.source, self.stage, self.template, lantern=True)
+        preset = (self.stage / "export_presets.cfg").read_text()
+        self.assertIn('custom_features="edilas_preview,edilas_lantern"',preset)
+        self.assertIn('permissions/internet=true',preset)
+        self.assertNotIn('REQUEST_INSTALL_PACKAGES',preset)
+        self.assertIn('package/signed=false',preset)
+        self.assertFalse((self.stage/"updater/source.json").exists())
+
     def test_reject_signing(self):
         cfg = self.source / "export_presets.cfg"
         cfg.write_text(cfg.read_text().replace("package/signed=false", "package/signed=true"))
@@ -91,6 +100,15 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview.verify_manifest(xml, 1, "1.0.1-preview")
             xml.remove(node)
+        with self.assertRaises(ValueError):
+            preview.verify_manifest(xml, 1, "1.0.1-preview", lantern=True)
+        net=ET.SubElement(xml,"uses-permission",{preview.ANDROID+"name":"android.permission.INTERNET"})
+        preview.verify_manifest(xml, 1, "1.0.1-preview", lantern=True)
+        install=ET.SubElement(xml,"uses-permission",{preview.ANDROID+"name":"android.permission.REQUEST_INSTALL_PACKAGES"})
+        with self.assertRaises(ValueError):
+            preview.verify_manifest(xml, 1, "1.0.1-preview", lantern=True)
+        xml.remove(net)
+        xml.remove(install)
         xml.findall("./application/provider")[1].set(preview.ANDROID + "authorities", pkg + ".fileprovider")
         with self.assertRaises(ValueError):
             preview.verify_manifest(xml, 1, "1.0.1-preview")

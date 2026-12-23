@@ -5,7 +5,7 @@ const State = preload("res://core/state.gd")
 const Family = preload("res://community/household.gd")
 const Figure = preload("res://pilgrimage3d/figures.gd")
 
-static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dictionary,panel_dt: float=0.0) -> void:
+static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dictionary,panel_dt: float=0.0,evening:bool=false) -> void:
 	if not Family.at_home(s):
 		return
 	var spouse := Family.partner(s)
@@ -19,7 +19,18 @@ static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dict
 	var escort := preload("res://community/party.gd").second_id(s)
 	if spouse and spouse!=s.companion and spouse!=escort:
 		var duty := "ledger" if s.minute>=1080 or s.minute<360 else "flowers" if spouse=="lily" else "polish"
-		_guest(s,person,bodies,"kin_partner",spouse,Vector2(1.90,-1.03),t,still,duty,1.0,panel_dt)
+		var partner:=_guest(s,person,bodies,"kin_partner",spouse,Vector2(1.90,-1.03),t,still,duty,1.0,panel_dt)
+		if evening and partner:
+			# The conversation faces the viewer. Glance at the token, then
+			# open a palm toward the viewer. No elapsed world time is spent.
+			var moment:=float(bodies.kin_partner.get("family_time",0.0))
+			var glance:=0.0 if still else smoothstep(.45,.99,cos(moment*1.5+2.3))
+			var lift:=0.75 if still else smoothstep(-.9,.91,sin(1.84*moment))
+			partner.occupation("",0,true)
+			partner.rotation.y=.63-.21*glance
+			partner._head.rotation=Vector3(-.23+.49*glance,-.10+.18*lift,.06-.07*lift)
+			partner._reach(Vector3(.27+.085*lift,-.19+.27*lift,.224+.18*lift))
+			partner._reach(Vector3(-.276,-.231,.116+.12*glance),-1)
 	if age>0:
 		# Wren grows a little at a time. The head is a larger proportion in
 		# childhood, and the clothes and hand props scale with the rig.

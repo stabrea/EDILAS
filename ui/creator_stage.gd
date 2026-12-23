@@ -50,13 +50,13 @@ func _ready() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.TRANSPARENT
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#a7bdd1")
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color("#b3c7da")
+	env.ambient_light_energy = 0.39
 	_camera.environment = env
 	_world.add_child(_camera)
-	_light(Vector3(-3.6,4.8,5.4),Color("#ffe3c8"),1.24)
-	_light(Vector3(4,1.5,2),Color("#a6cefa"),0.64)
-	_light(Vector3(2.2,3.0,-3),Color("#ffca78"),1.65)
+	_light(Vector3(-4.7,5.4,4.8),Color("#ffead0"),1.37)
+	_light(Vector3(4,1.9,3.2),Color("#b4d5ff"),0.43)
+	_light(Vector3(2.5,3.8,-4.5),Color("#ffd49b"),1.48)
 	var stone := Stone.new()
 	_world.add_child(stone)
 	_model = Hero.new()
@@ -76,9 +76,9 @@ func _light(origin: Vector3, tint: Color, energy: float) -> void:
 func _arrange() -> void:
 	var density := minf(1.65,1152.0/maxf(1.0,maxf(size.y,size.x)))
 	_world.size = Vector2i((size*density).round()).maxi(2)
-	var height := maxf(0.87,0.8*size.y/maxf(size.x,1.0)) if is_zoomed else maxf(2.63,1.78*size.y/maxf(size.x,1.0))
+	var height := maxf(0.70,0.62*size.y/maxf(size.x,1.0)) if is_zoomed else maxf(2.63,1.78*size.y/maxf(size.x,1.0))
 	var distance := height*0.5/tan(deg_to_rad(_camera.fov*0.5))
-	var center := Vector3.UP*(1.62 if is_zoomed else 0.855)
+	var center := Vector3.UP*(1.634 if is_zoomed else 0.855)
 	_camera.look_at_from_position(center+Vector3(0,0.02 if is_zoomed else 0.145,1).normalized()*distance,center,Vector3.UP)
 	_invalidate()
 
@@ -100,12 +100,25 @@ func refresh(look: Dictionary, still: bool) -> void:
 	reduced = still
 	_model.configure(look,true)
 	_model.rotation.y = yaw
-	_model.pose(_elapsed,0.0,"idle",0.0)
+	_pose()
 	_visibility()
+
+func _pose() -> void:
+	# Rest on an open-eyed frame when the player opts out of motion.
+	var t := 0.0 if reduced else _elapsed
+	_model.pose(t,0.0,"idle",0.0)
+	if reduced or not is_zoomed or _dragging or _pointer>=0:
+		return
+	var phase := fposmod(t,13.87)
+	var glance := smoothstep(3.56,4.08,phase)-smoothstep(6.25,7.22,phase)
+	var settle := smoothstep(7.3,8.12,phase)-smoothstep(11.55,12.83,phase)
+	_model._head.rotation.y += 0.118*glance-0.071*settle
+	_model._head.rotation.z += 0.034*glance
+	_model._head.rotation.x -= 0.026*settle
 
 func _process(delta: float) -> void:
 	_elapsed += minf(delta,0.1)
-	_model.pose(_elapsed,0.0,"idle",0.0)
+	_pose()
 
 func zoom(close: bool) -> void:
 	is_zoomed = close

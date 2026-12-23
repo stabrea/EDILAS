@@ -21,6 +21,8 @@ var _region: int
 var _position := PackedVector3Array()
 var _normal := PackedVector3Array()
 var _color := PackedColorArray()
+var _uv := PackedVector2Array()
+var _solid := Vector2(-1.0,0.0)
 
 func build(kind: String, region: int, form: int) -> ArrayMesh:
 	_region = region
@@ -47,6 +49,8 @@ func build(kind: String, region: int, form: int) -> ArrayMesh:
 	data[Mesh.ARRAY_VERTEX] = _position
 	data[Mesh.ARRAY_NORMAL] = _normal
 	data[Mesh.ARRAY_COLOR] = _color
+	if kind in ["tree","bush","roots","stump"]:
+		data[Mesh.ARRAY_TEX_UV] = _uv
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,data)
 	return mesh
@@ -74,6 +78,7 @@ func _tri(a: Vector3,b: Vector3,c: Vector3,tint: Color,outward: Vector3) -> void
 	for i: int in 3:
 		_color.append(tint)
 		_normal.append(n)
+		_uv.append(_solid)
 
 func _limb(a: Vector3,b: Vector3,start: float,end: float,tint: Color,sides: int = 5) -> void:
 	var axis := (b-a).normalized()
@@ -92,11 +97,17 @@ func _bole(stump: bool,form: int,roots: bool) -> void:
 	var fir := _region in [0,1] and form in [1,4]
 	var radius := _rand(0.174,0.223) if not fir else 0.165
 	var lean := _rad(_rand(0,TAU))*_rand(0.07,0.18)
+	_solid = Vector2(-2,0)
 	for i: int in 7:
-		var d := _rad(i*TAU/7+_rand(-0.14,0.14))
-		var knee := d*_rand(0.25,0.36) + Vector3.UP*_rand(0.02,0.07)
-		_limb(d*radius*0.48+Vector3.UP*0.36,knee,0.114,0.078,_bark,5)
-		_limb(knee,d*_rand(0.5,0.72)-Vector3.UP*0.046,0.078,0.018,_bark,4)
+		var d := _rad(i*TAU/7+_rand(-0.28,0.28))
+		var across := d.cross(Vector3.UP)
+		var knee := d*_rand(0.25,0.39) + Vector3.UP*_rand(0.04,0.11)
+		var toe := d*_rand(0.42,0.58)+across*_rand(-0.14,0.14)+Vector3.UP*0.021
+		_limb(d*radius*0.43+Vector3.UP*_rand(0.24,0.39),knee,0.112,0.073,_bark,5)
+		_limb(knee,toe,0.078,0.042,_bark,4)
+		_limb(toe,toe+d*_rand(0.09,0.23)+across*0.07-Vector3.UP*0.052,0.044,0.009,_bark,4)
+		if i%2==0:
+			_limb(knee,knee+d*0.12-across*0.24-Vector3.UP*0.12,0.053,0.014,_bark,4)
 	var centers := [Vector3.DOWN*0.04,lean*0.10+Vector3.UP*0.36,lean+Vector3.UP*1.26,lean*0.6+Vector3.UP*2.23,lean*1.4+Vector3.UP*3.12]
 	var radii := [1.50,1.02,0.93,0.68,0.30]
 	var ridge := PackedFloat32Array()
@@ -118,6 +129,7 @@ func _bole(stump: bool,form: int,roots: bool) -> void:
 				var mid := ring[i].lerp(next[i],_rand(0.28,0.73))
 				_tri(ring[i],mid.lerp(ring[k].lerp(next[k],0.51),0.25)+out*0.012,next[i],tone.lightened(0.13),out)
 		ring = next
+	_solid = Vector2(-1,0)
 	if roots:
 		# Living trees keep a dark bole and leafy root collar in cutaway.
 		# Only harvested timber has a pale cut surface and scattered chips.
@@ -182,55 +194,89 @@ func _broadleaf(lean: Vector3,form: int) -> void:
 	if form == 6 and _region == 0:
 		_mid = Color("4f8667")
 		_tip = Color("93ba71")
-	for i: int in 10:
-		var stage := float(i)/10
-		var az := i*GOLDEN_ANGLE+_rand(-0.16,0.16)
+	# A wide espalier, rounded orchard forms and taller upright crowns.
+	# Keep the three lower picking points clear above the apple bough.
+	var spread := 1.13 if form in [0,3] else 0.85 if form==6 else 1.0
+	var rise := 0.85 if form in [0,3] else 1.14 if form==6 else 1.0
+	for i: int in 9:
+		var stage := float(i)/9
+		var az := i*GOLDEN_ANGLE+_rand(-0.32,0.32)
 		var d := _rad(az)
-		var start := lean+Vector3.UP*(1.40+stage*1.10)
-		var bend := start + d*_rand(0.35,0.52) + Vector3.UP*0.41
-		var end := start+d*_rand(0.78,1.05)*(1.0-stage*0.34)+Vector3.UP*_rand(0.81,1.10)
+		var start := lean+Vector3.UP*(1.36+stage*1.16)
+		var bend := start + d*_rand(0.31,0.50) + Vector3.UP*_rand(0.27,0.53)
+		var end := lean+d*_rand(0.72,1.01)*spread*(1.0-stage*0.29)
+		end.y = 2.39+stage*rise+_rand(-0.09,0.17)
 		_limb(start,bend,0.11,0.075,_bark)
 		_limb(bend,end,0.082,0.028,_bark)
-		var fork := bend+_rad(az+0.64)*0.47+Vector3.UP*0.42
+		var fork := bend+_rad(az+_rand(0.64,1.28))*0.51+Vector3.UP*_rand(0.43,0.62)
+		fork.y = maxf(2.27,fork.y)
 		_limb(bend,fork,0.051,0.017,_bark,4)
-		var width := _rand(0.59,0.78)
-		_cluster(end,Vector3(width,width*0.76,width*0.90),0.22+stage*0.26)
+		var width := _rand(0.55,0.73)
+		_cluster(end,Vector3(width,width*_rand(0.67,0.88),width*0.9),0.26+stage*0.27)
 		if i%2==0:
-			_cluster(fork,Vector3(0.48,0.38,0.42),0.25+stage*0.28)
+			_cluster(fork,Vector3(0.45,0.37,0.41),0.21+stage*0.25)
 		if _region == 1:
 			var tip := end+Vector3.DOWN*_rand(0.66,1.24)+d*0.27
 			_limb(end+d*0.27,tip,0.037,0.019,_mid,4)
 			_gemstone(tip,0.068,_gem)
-	_cluster(lean*1.4+Vector3.UP*3.57,Vector3(0.76,0.66,0.73),0.63)
+	var top := lean*1.4+Vector3.UP*(2.55+rise)
+	_limb(lean*1.4+Vector3.UP*3.07,top,0.069,0.025,_bark)
+	_cluster(top,Vector3(0.73,0.65,0.71),0.58)
 
-# Uneven scalloped tufts carry a cool underplane and warm, interrupted edges.
+# A shaded interior gives each bough substance even at long distance.
+# Sprigs leave gaps between the outer leaves and break up the silhouette.
 func _cluster(c: Vector3,r: Vector3,light: float) -> void:
-	var base := _low.lerp(_mid,light)
-	var middle := _mid.lerp(_tip,light*0.25)
+	var base := _low.lerp(_mid,light*0.75)
+	var middle := _mid.lerp(_tip,light*0.21)
 	var high := _mid.lerp(_tip,light)
+	var phase := _rand(0,TAU)
 	var belly := PackedVector3Array()
 	var crown := PackedVector3Array()
 	for i: int in 7:
-		var d := _rad(TAU*i/7)
-		belly.append(c+r*(d*_rand(0.77,1.07)+Vector3.UP*_rand(-0.45,0.06)))
-		crown.append(c+r*(_rad(TAU*i/7+0.33)*_rand(0.62,0.92)+Vector3.UP*_rand(0.27,0.67)))
+		var angle := phase+TAU*i/7
+		belly.append(c+r*(_rad(angle)*_rand(0.57,0.77)+Vector3.UP*_rand(-0.35,-0.04)))
+		crown.append(c+r*(_rad(angle+0.31)*_rand(0.43,0.63)+Vector3.UP*_rand(0.24,0.51)))
+	var begin := _position.size()
 	for i: int in 7:
 		var k := (i+1)%7
-		var side := _rad(TAU*i/7+0.4)
-		_tri(c-Vector3.UP*r.y*0.86,belly[i],belly[k],base,Vector3.DOWN)
-		_tri(belly[i],belly[k],crown[i],base.lerp(middle,_rand(0.12,0.69)),side)
-		_tri(crown[i],belly[k],crown[k],middle.darkened(_rand(0,0.12)),side)
-		_tri(crown[i],crown[k],c+Vector3.UP*r.y*0.91,high.lerp(middle,_rand(0,0.68)),Vector3.UP)
-		var d := _rad(TAU*i/7)
-		var root := belly[i].lerp(crown[i],0.47)
-		_leaf(root-d*r.x*0.21,root+r*(d*0.37+Vector3.UP*_rand(-0.32,0.02)),r.x*0.24,middle)
-		_leaf(crown[i].lerp(c+Vector3.UP*r.y,0.47)-d*r.x*0.1,crown[i]+r*(d*0.33+Vector3.UP*0.10),r.x*0.25,high.lightened(_rand(0,0.055)))
-		# Sun catches smaller clusters of new leaves above the main crown.
-		if i%2==0:
-			var base_leaf := crown[i].lerp(c+Vector3.UP*r.y,0.49)
-			var direction := _rad(TAU*i/7+_rand(-1.0,1.0))
-			_leaf(base_leaf,base_leaf+r*(direction*0.38+Vector3.UP*0.22),r.x*0.103,high.lerp(_tip,0.72))
-			_leaf(base_leaf,base_leaf+r*(direction.cross(Vector3.UP)*0.30+Vector3.UP*0.15),r.x*0.084,high.lerp(_tip,0.37))
+		var side := _rad(phase+TAU*i/7+0.4)
+		_tri(c-Vector3.UP*r.y*0.62,belly[i],belly[k],base,Vector3.DOWN)
+		_tri(belly[i],belly[k],crown[i],base,side)
+		_tri(crown[i],belly[k],crown[k],base,side)
+		_tri(crown[i],crown[k],c+Vector3.UP*r.y*0.72,base,Vector3.UP)
+	for j: int in range(begin,_position.size()):
+		var offset := (_position[j]-c)/r
+		_normal[j] = (offset.normalized()+Vector3.UP*0.28+_normal[j]*0.13).normalized()
+		_color[j] = base.lerp(middle,smoothstep(-0.49,0.58,offset.y))
+	for i: int in 20:
+		var angle := phase+i*GOLDEN_ANGLE+_rand(-0.30,0.30)
+		var d := _rad(angle)
+		var height := float(i)/19.0
+		var aim := _rad(angle+_rand(-0.49,0.49))
+		var root := c+r*(d*_rand(0.08,0.29)+Vector3.UP*(-0.21+height*0.80))
+		var reach := _rand(0.93,1.28)-0.57*height*height
+		var end := c+r*(aim*reach+Vector3.UP*(-0.63+height*1.72+_rand(-0.18,0.18)))
+		var tint := base.lerp(middle,smoothstep(-0.2,0.57,height))
+		tint = tint.lerp(high,smoothstep(0.28,1.0,height))
+		_spray(root,end,r.x*_rand(0.33,0.51),tint.lerp(_tip,_rand(0.0,0.11)))
+
+# Each card is a real branch plane. Pitch and roll vary in object space,
+# avoiding any camera-facing rotation when the world turns.
+func _spray(root: Vector3,tip: Vector3,width: float,tint: Color,fir: bool=false) -> void:
+	var axis := (tip-root).normalized()
+	var side := axis.cross(Vector3.UP).normalized().rotated(axis,_rand(-0.84,0.84))
+	var n := (side.cross(axis)+Vector3.UP*0.62).normalized()
+	var a := root-side*width
+	var b := root+side*width
+	var c := tip-side*width*0.78
+	var d := tip+side*width*0.78
+	var u := 2.0 if fir else 0.0
+	var dark := tint.darkened(0.21)
+	for point: Vector3 in [a,c,d,a,d,b]:
+		_position.append(point)
+		_normal.append(n)
+		_color.append(dark if point==a or point==b else tint)
+		_uv.append(Vector2(u+float(point==b or point==d),float(point==c or point==d)))
 
 func _leaf(base: Vector3,tip: Vector3,width: float,tint: Color) -> void:
 	var ridge := base.lerp(tip,0.48)+Vector3.UP*width*0.33
@@ -243,27 +289,24 @@ func _fir(lean: Vector3) -> void:
 	_tip = _tip.lerp(Color("82b79f"),0.47)
 	var top := lean*1.45+Vector3.UP*4.47
 	_limb(lean*1.4+Vector3.UP*2.88,top,0.08,0.011,_bark)
-	for level: int in 8:
-		var y := 1.82+level*0.333
+	for level: int in 9:
+		var y := 1.65+level*0.329
 		var c := lean*(1.03+level*0.059)+Vector3.UP*y
-		var width := 1.20-0.132*level
-		var high := _mid.lerp(_tip,level*0.066)
-		for i: int in 8:
-			var az := TAU*i/8 + level*0.58
+		var width := 1.22-0.125*level
+		for i: int in 7:
+			var az := TAU*i/7 + level*GOLDEN_ANGLE + _rand(-0.20,0.20)
 			var d := _rad(az)
-			var tangent := _rad(az+PI/2)
-			var tip := c + d*width*_rand(0.86,1.1)-Vector3.UP*_rand(0.11,0.32)
-			var ridge := c + d*width*0.48+Vector3.UP*0.19
-			var base := c+Vector3.UP*0.49
-			for sign_y: float in [-1.0,1.0]:
-				var rim := c + (d*0.46+tangent*sign_y*0.34)*width-Vector3.UP*_rand(0,0.12)
-				var needle := tip.lerp(rim,0.54)+d*width*0.19-Vector3.UP*0.05
-				_tri(base,rim,ridge,high,Vector3.UP)
-				_tri(ridge,rim,needle,_mid,Vector3.UP)
-				_tri(ridge,needle,tip,high.lerp(_tip,_rand(0.0,0.24)),Vector3.UP)
-				_tri(c,tip,rim,_low,Vector3.DOWN)
-				_leaf(ridge,needle+tangent*sign_y*width*0.17,width*0.11,high)
-			_leaf(ridge,tip+Vector3.UP*0.16,width*0.105,high.lerp(_tip,0.43))
+			var high := _mid.lerp(_tip,level*0.056+_rand(0.02,0.12))
+			var tip := c + d*width*_rand(0.82,1.08)-Vector3.UP*_rand(0.08,0.27)*width
+			var knee := c.lerp(tip,0.48)+Vector3.UP*0.13
+			_limb(c,tip,0.038,0.008,_bark,3)
+			_spray(c,tip,width*0.39,_low.lerp(_mid,0.76),true)
+			_spray(c+Vector3.UP*0.32,tip+Vector3.UP*0.11,width*0.38,high,true)
+			for side: int in [-1,1]:
+				var end := knee+_rad(az+0.68*side)*width*0.58
+				_spray(c.lerp(knee,0.49),end+Vector3.UP*_rand(-0.23,0.15),width*0.25,high,true)
+	for i: int in 5:
+		_spray(top-Vector3.UP*0.36,top+_rad(i*GOLDEN_ANGLE)*0.18+Vector3.UP*0.17,0.14,_mid.lerp(_tip,0.57),true)
 
 # Coral, ash, bone and void groves keep the jewel-tipped antlers of the atlas.
 func _antler(lean: Vector3) -> void:
@@ -295,15 +338,19 @@ func _gemstone(c: Vector3,r: float,tint: Color) -> void:
 
 func _bramble() -> void:
 	for i: int in 5:
-		var p := _rad(i*GOLDEN_ANGLE)*0.265+Vector3.UP*_rand(0.27,0.45)
+		var angle := i*GOLDEN_ANGLE+_rand(-0.36,0.36)
+		var p := _rad(angle)*_rand(0.21,0.34)+Vector3.UP*_rand(0.25,0.47)
+		var width := _rand(0.29,0.38)
 		_limb(Vector3.ZERO,p,0.03,0.018,_bark,4)
-		_cluster(p,Vector3(0.33,0.31,0.32),0.45)
-		for j: int in 3:
-			var d := _rad(i*GOLDEN_ANGLE+j*0.8-0.8)
-			var fruit := p+d*0.27+Vector3.UP*_rand(0.08,0.19)
-			_gemstone(fruit,0.065,Color("d565ee") if _region==1 else Color("ef4756"))
-			_gemstone(fruit+Vector3.UP*0.05,0.028,Color("ffcc83"))
-	_cluster(Vector3.UP*0.54,Vector3(0.33,0.30,0.35),0.52)
+		_cluster(p,Vector3(width,0.29,width),0.34)
+		for j: int in 2:
+			var d := _rad(angle+_rand(-0.67,0.67))
+			var fruit := p+d*width*0.87+Vector3.UP*_rand(0.07,0.20)
+			var tint := Color("d565ee") if _region==1 else Color("ef4756")
+			_limb(p,fruit,0.018,0.009,_bark,3)
+			_gemstone(fruit,0.063,tint)
+			_gemstone(fruit+d.cross(Vector3.UP)*0.071-Vector3.UP*0.047,0.048,tint.darkened(0.18))
+	_cluster(Vector3.UP*0.52,Vector3(0.34,0.31,0.33),0.51)
 
 func _rosette() -> void:
 	for i: int in 16:

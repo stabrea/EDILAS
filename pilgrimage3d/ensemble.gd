@@ -83,7 +83,7 @@ func sync(field: Node2D,s: State,dt: float,quiet: bool,wood: Dictionary) -> void
 		_person(s,"escort",s.companion,s.battle.companion)
 	Party.draw(s,_person)
 	if s.mode=="room" and s.place=="home":
-		preload("res://pilgrimage3d/household.gd").draw(s,_clock,_still,_person,_bodies,field.kitchen_dt if field.family_open else 0.0)
+		preload("res://pilgrimage3d/household.gd").draw(s,_clock,_still,_person,_bodies,field.kitchen_dt if field.family_open else 0.0,field.evening_open)
 	if s.mode=="room" and s.place=="tavern":
 		_dt = _tavern.advance(field._service_clock,quiet)
 		_clock = 0.0 if quiet else field._service_clock
@@ -115,6 +115,8 @@ func _workers(s: State,world: RefCounted) -> void:
 				break
 
 func _pilgrim(s: State,wood: Dictionary,quiet: bool,rod: RefCounted) -> void:
+	hero.set_years(preload("res://community/household.gd").age(s))
+	hero.expression.observe(s,quiet)
 	var look := Appearance.from_state(s)
 	if look != _look:
 		hero.configure(look,false)

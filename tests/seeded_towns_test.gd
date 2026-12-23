@@ -1,5 +1,5 @@
 extends SceneTree
-## Travel through protected roads, then reopen three records sharing a seed.
+## Travel through protected roads, then reopen five records sharing a seed.
 const Session = preload("res://core/session.gd")
 const State = preload("res://core/state.gd")
 const Archive = preload("res://core/archive.gd")
@@ -20,7 +20,8 @@ func check(ok: bool, what: String) -> void:
 
 func _initialize() -> void:
 	quit(1)
-	_seeds()
+	_seeds(3)
+	_seeds(5)
 	if OS.get_cmdline_user_args().has("--layout-only"):
 		print("Seeds only ",checks," checks, ",failures," failures")
 		quit(1 if failures else 0)
@@ -52,14 +53,14 @@ func _reach(land: Terrain) -> Dictionary:
 			todo.append(n)
 	return costs
 
-func _seeds() -> void:
+func _seeds(layout: int) -> void:
 	var variants := {}
 	var layouts := {}
 	var north := {}
 	var south := {}
 	for i: int in 100:
 		var number: int = [0,-1,1927,1,2147483647,-2147483647][i] if i<6 else i*4903-51597
-		var land := Terrain.new(number,true,true)
+		var land := Terrain.new(number,true,true,layout>=4,layout>=5)
 		var v2 := Terrain.new(number,true)
 		var costs := _reach(land)
 		var towns: Array[Vector2i] = []
@@ -79,7 +80,7 @@ func _seeds() -> void:
 			elif site.kind=="town":
 				towns.append(p)
 				var id := int(str(site.id).trim_prefix("town"))
-				check(p==Terrain.town_position(number,id,3),"town reproduction")
+				check(p==Terrain.town_position(number,id,layout),"town reproduction")
 				check(int(costs.get(p+Vector2i(0,2),7))==idx,"door reach "+str([number,site.id,p]))
 				for d: Vector2i in CARDINAL:
 					check(not land.terrain(p+d*2).solid,"clear approach "+str([number,site.id,p,d]))
@@ -104,16 +105,16 @@ func _seeds() -> void:
 		var total: int = variants[key].size()
 		if key.begins_with("town"): low = mini(low,total)
 		check(total>10,"variation for "+key)
-	print("Geography ",layouts.size(),"/100 distinct layouts. Minimum town variants ",low)
+	print("Geography v",layout," ",layouts.size(),"/100 distinct layouts. Minimum town variants ",low)
 
 func _reopen() -> void:
 	var game := Session.new()
 	var archive := Archive.new("seeded_towns_%s_%s"%[OS.get_process_id(),Time.get_ticks_usec()],true)
 	var music := Audio.new()
 	var sites := {}
-	for layout: int in [1,2,3]:
+	for layout: int in [1,2,3,4,5]:
 		game.begin(layout,1927,1)
-		check(game.s.flags.get("world_generation")==4,"new journey uses seeded sites and wilds")
+		check(game.s.flags.get("world_generation")==5,"new journey uses distinct districts and wilds")
 		if layout==1: game.s.flags.erase("world_generation")
 		else: game.s.flags.world_generation = layout
 		game.world.configure(game.s)
@@ -136,14 +137,15 @@ func _reopen() -> void:
 			s.unlocked = region
 			game.warp(id)
 			check(s.pos==Vector2(p)+Vector2(0,2) and s.near(id) and Market.city(s)==n,"travel and market "+id)
-			if layout==3:
+			if layout>=3:
 				music.update(s)
 				check(music.score.theme=="town","town score "+id)
 		sites[layout]=positions
 		check(archive.write(s),"write "+str(layout)+" "+archive.error)
 	music.free()
 	check(sites[1]==sites[2] and sites[2]!=sites[3],"legacy agreement and new layout")
-	for layout: int in [2,3,1,3]:
+	check(sites[3]==sites[4] and sites[4]!=sites[5],"river records retain their towns")
+	for layout: int in [2,3,1,3,5,4,5]:
 		var saved := archive.read_slot(layout)
 		check(saved!=null,"read generation "+str(layout))
 		if saved==null: continue

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an offline arm64 EDILAS Preview. The result is unsigned and cannot be installed."""
+"""Build an arm64 EDILAS Preview. Networking requires --lantern. The result is unsigned and cannot be installed."""
 import argparse
 import configparser
 import hashlib
@@ -34,7 +34,7 @@ def digest(path):
     return sha.hexdigest()
 
 
-def stage_project(source, stage, template):
+def stage_project(source, stage, template, *, lantern=False):
     skip_sources = runpy.run_path(str(PROJECT / "export-local"))["skip_sources"]
 
     def ignore(directory, names):
@@ -93,21 +93,27 @@ def stage_project(source, stage, template):
                            ("name", "platform", "runnable", "custom_features", "export_filter",
                             "include_filter", "exclude_filter", "script_export_mode")}
     profile["preset.0.options"] = {**opts, "custom_template/release": json.dumps(str(template))}
+    if lantern:
+        profile["preset.0"]["custom_features"] = '"edilas_preview,edilas_lantern"'
+        profile["preset.0.options"]["permissions/internet"] = "true"
     with preset.open("w") as output:
         profile.write(output, space_around_delimiters=False)
     return code, version
 
 
-def verify_manifest(root, code, version):
+def verify_manifest(root, code, version, *, lantern=False):
     if (root.get("package"), root.get(ANDROID + "versionCode"), root.get(ANDROID + "versionName")) != (
             PACKAGE, str(code), version):
         raise ValueError("Wrong preview APK identity")
     PROVIDER["verify"](root, PACKAGE)
     if root.find("application").get(ANDROID + "debuggable", "false") != "false":
         raise ValueError("Debuggable APK")
-    for item in root:
-        if item.tag.startswith("uses-permission") and item.get(ANDROID + "name", "").split(".")[-1] in FORBIDDEN:
-            raise ValueError("Network or package-management permission found")
+    found = {item.get(ANDROID + "name", "") for item in root if item.tag.startswith("uses-permission")}
+    internet = "android.permission.INTERNET"
+    if lantern != (internet in found):
+        raise ValueError("Unexpected preview networking profile")
+    if any(name.split(".")[-1] in FORBIDDEN for name in found - {internet}):
+        raise ValueError("Unexpected network or package-management permission")
 
 
 def verify_files(apk):
@@ -161,7 +167,7 @@ def editor_env(godot, work):
             "LANG": "en_US.UTF-8", "JAVA_HOME": str(java), "ANDROID_HOME": str(sdk)}
 
 
-def build(godot, template, sdk, out):
+def build(godot, template, sdk, out, *, lantern=False):
     tools = sdk / "build-tools/36.0.0"
     for path in [godot, template, tools / "aapt2", tools / "zipalign", sdk / "cmdline-tools/latest/bin/apkanalyzer"]:
         if not path.is_file():
@@ -178,7 +184,7 @@ def build(godot, template, sdk, out):
         if not engine.startswith("4.8.stable."):
             raise ValueError("Expected Godot 4.8 stable")
         project = work / "project"
-        code, version = stage_project(PROJECT, project, template)
+        code, version = stage_project(PROJECT, project, template, lantern=lantern)
         sources = {str(p.relative_to(project)): digest(p) for p in sorted(project.rglob("*")) if p.is_file()}
         run = runpy.run_path(str(PROJECT / "export-android"))["run"]
         cmd = [godot, "--headless", "--path", project]
@@ -190,10 +196,13 @@ def build(godot, template, sdk, out):
         run([tools / "zipalign", "-P", "16", "4", unsigned, aligned], dest / "align.log")
         run([tools / "zipalign", "-c", "-P", "16", "4", aligned], dest / "check.log")
         root = PROVIDER["manifest"](aligned, sdk)
-        verify_manifest(root, code, version)
+        verify_manifest(root, code, version, lantern=lantern)
         verify_files(aligned)
+        with zipfile.ZipFile(aligned) as package:
+            if lantern != (b"edilas_lantern" in package.read("assets/project.binary")):
+                raise ValueError("LAN controls do not match Android permission")
         ET.ElementTree(root).write(dest / "AndroidManifest.xml", encoding="utf-8")
-        info = dict(engine=engine, package=PACKAGE, version_code=code, version_name=version, signed=False,
+        info = dict(engine=engine, package=PACKAGE, version_code=code, version_name=version, signed=False, lantern=lantern,
                     save_dir=SAVE, template_sha256=digest(template), sha256=sources)
         (dest / "manifest.json").write_text(json.dumps(info, indent=2) + "\n")
         apk = dest / "EDILAS-Preview-unsigned.apk"
@@ -208,5 +217,7 @@ if __name__ == "__main__":
     parser.add_argument("--template", type=Path, required=True, help="Godot 4.8 stable android_release.apk")
     parser.add_argument("--sdk", type=Path, required=True, help="Android SDK with build-tools 36.0.0")
     parser.add_argument("--out", type=Path, default=PROJECT.parent / "EDILAS-Local-Builds")
+    parser.add_argument("--lantern", action="store_true",
+                        help="Allow optional player-initiated co-op. The default preview stays offline.")
     args = parser.parse_args()
-    build(args.godot.resolve(), args.template.resolve(), args.sdk.resolve(), args.out.resolve())
+    build(args.godot.resolve(), args.template.resolve(), args.sdk.resolve(), args.out.resolve(), lantern=args.lantern)

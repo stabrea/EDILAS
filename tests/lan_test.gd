@@ -105,6 +105,12 @@ func run() -> void:
 		ally.draw(s,field,false)
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png("res://evidence/guest-radar.png")
+	var host_end:=host._goodbye()
+	var guest_end:=guest._goodbye()
+	expect(host_end.size()==Link.SURVEY and guest_end.size()==Link.COMMAND,"complete farewell frames")
+	expect(host_end.decode_u32(0)==Link.GOODBYE and host_end.decode_u32(4)==host._serial+1,"host farewell follows last survey")
+	expect(guest_end.decode_u32(0)==Link.GOODBYE and guest_end.decode_u32(4)==guest._serial+1,"guest farewell follows last input")
+	expect(host.active and guest.active and host.linked and guest.linked,"constructing a packet does not disconnect")
 	var invalid := PackedByteArray()
 	invalid.resize(Link.COMMAND)
 	invalid.encode_u32(0,Link.MAGIC)

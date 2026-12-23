@@ -2,6 +2,7 @@ extends Node3D
 ## The beast court occupies a river terrace. The three posts are the only
 ## occupied cells. Arcade supports and stock sit beyond the northern rail.
 const State = preload("res://core/state.gd")
+const Signs = preload("res://pilgrimage3d/shop_signs.gd")
 const Batch = preload("res://pilgrimage3d/figure_mesh.gd")
 const X := Vector3.RIGHT
 const Y := Vector3.UP
@@ -36,6 +37,7 @@ var _lids: Array[Node3D] = []
 var _arms: Array[Node3D] = []
 var _tail: Node3D
 var _fruit: Node3D
+const Council=preload("res://community/briar_council.gd")
 var _sun: Node3D
 var _owlet: Node3D
 var _swallows: Node3D
@@ -107,7 +109,20 @@ func sync(s: State,reduced: bool) -> void:
 	_owlet.rotation.y=.31*sin(t*2.2)
 	_owlet.position.y=1.085+.015*sin(t*3.1)
 	_sun.rotation.y=t*1.19
-	_sun.position.y=1.94+.035*sin(2.35*t)
+	_sun.position=Vector3(-.446,1.94+.035*sin(2.35*t),.279)
+	var term:=Council.keeper(s)
+	if term!="":
+		var receiver:=0 if term=="healing" else 2
+		var start:=_folk[1].transform*_sun.position
+		var finish:Vector3=POSTS[receiver]+Vector3(0,2.48+.055*sin(1.85*t),0)
+		var u:=Council.flight(s,reduced)
+		var arc:=4*u*(1-u)
+		_sun.position=_folk[1].transform.affine_inverse()*(start.lerp(finish,u)+Vector3(0,1.12,.65)*arc)
+		_sun.rotation.y+=TAU*u
+		_arms[1].rotation.x-=.92*arc
+		_heads[1].rotation.y+=(-.65 if receiver==0 else .65)*arc
+		_heads[receiver].rotation.x-=.38*arc
+		if receiver==2:_arms[2].rotation.x-=.3*arc
 	_tail.rotation.y=-.44+.25*sin(2.14*t)
 	_tail.rotation.x=.12*sin(t*2.0)
 	var arc := clampf((fmod(t,3.48)-.48)/.89,0,1)
@@ -329,7 +344,7 @@ func _apple(at:Vector3,r:float,tint:String) -> void:
 	_m.oval(at+Vector3(.44,.57,.564)*r,Vector3(.16,.177,.128)*r,"ffb979",5,3)
 
 func _stall(x:float,clinic:bool) -> void:
-	var p:=Vector3(x,0,-5.37)
+	var p:=Vector3(x,0,Signs.BOOTH_Z)
 	var rich:=JADE if clinic else RED
 	var light:="c4ebba" if clinic else "ffca79"
 	_m.box(p+Y*1.24-Z*.57,Vector3(3.65,2.43,.17),BARK)
@@ -360,8 +375,8 @@ func _stall(x:float,clinic:bool) -> void:
 		_m.tri(hem-X*.167-Y*.225,hem-Y*.357,hem+X*.167-Y*.225,hue)
 		_m.rod(hem-Y*.344,hem-Y*.385,.024,.017,BRASS,5)
 	# A standing board faces the approach road beneath the canopy.
-	var sign_p:=p+Y*1.471+Z*.654
-	_m.box(sign_p,Vector3(1.45,.692,.135),BRASS)
+	var sign_p:=p+Signs.BOARD
+	_m.box(sign_p,Signs.SIZE,BRASS)
 	_m.box(sign_p+.058*Z,Vector3(1.384,.638,.064),DARK)
 	for sign_x:int in [-1,1]:
 		_m.rod(sign_p+X*.488*sign_x+Y*.341,sign_p+X*.488*sign_x+Y*.692,.024,.024,BRASS)
@@ -510,6 +525,8 @@ func _coat(i:int) -> void:
 		0:
 			# A linen field apron and three rolled bandages for the patient.
 			_m.box(Vector3(.067,.687,.234),Vector3(.319,.28,.022),WHITE,Vector3(-.158,0,0))
+			_m.box(Vector3(.057,.68,.258),Vector3(.17,.051,.029),PINE)
+			_m.box(Vector3(.057,.68,.262),Vector3(.051,.17,.028),PINE)
 			for j:int in 3:
 				_m.rod(Vector3(.216,.679,.118+j*.071),Vector3(.236,.825,.118+j*.071),.044,.043,"d7ded7")
 			_m.box(Vector3(.225,.719,.188),Vector3(.105,.082,.227),CEDAR)

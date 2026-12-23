@@ -33,7 +33,7 @@ static func _save(s: State,d: Dictionary) -> void:
 	s.flags[KEY] = d
 
 static func _active(s: State) -> bool:
-	return s.flags.get("world_generation",1)==4 and s.difficulty!=0
+	return s.flags.get("world_generation",1) in [4,5] and s.difficulty!=0
 
 static func _sick(s: State,d: Dictionary) -> bool:
 	return not d.is_empty() and (d.sprain==s.day or d.reed==s.day)

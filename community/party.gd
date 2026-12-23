@@ -5,14 +5,15 @@ const State = preload("res://core/state.gd")
 const Voices = preload("res://community/voices.gd")
 const Space = preload("res://combat/space.gd")
 const FX = preload("res://combat/effects.gd")
+const Intent = preload("res://community/party_intent.gd")
 const KEY := "party_support"
 const MOTION := &"support_motion"
 const ROLES := {
-	"marcus":"Interrupts a charging foe",
+	"marcus":"Interrupts the next strike aimed at you",
 	"lily":"Restores 12 stamina when you tire",
 	"elena":"Treats 6 HP after a hit",
-	"garrett":"Exposes a weak point for two seconds",
-	"eldric":"Slows a pursuing foe for two seconds"
+	"garrett":"Exposes the foe you face for two seconds",
+	"eldric":"Slows a pursuer for two seconds"
 }
 const STEPS := [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
 
@@ -34,6 +35,8 @@ static func second_id(s: State) -> String:
 	return d.mate if _ready_friend(s,d.mate) else ""
 
 static func release(s: State) -> void:
+	if s.has_meta(&"support_post"):
+		s.remove_meta(&"support_post")
 	if s.has_meta(MOTION):
 		s.remove_meta(MOTION)
 	if not s.flags.has(KEY):
@@ -163,6 +166,12 @@ static func _move(s: State,dt: float) -> Dictionary:
 	m.gesture=maxf(0,m.gesture-dt)
 	m.walk=false
 	var d:=s.pos.distance_squared_to(p)
+	var post:=Intent.post(s,second_id(s),p,true)
+	if post!=Vector2.INF and Space.visible(s,p,post):
+		m.route.clear()
+		m.p=Space.move_safe(s,p,(post-p).limit_length(4.6*minf(dt,0.15)))
+		m.walk=p.distance_squared_to(m.p)>0.000001
+		return m
 	if d>=0.65 and d<=2.7 and p.distance_squared_to(lead)>0.59 and Space.visible(s,p,s.pos):
 		m.route.clear()
 		return m
@@ -197,20 +206,9 @@ func tick(s: State,dt: float) -> void:
 	var d:=_record(s)
 	if s.elapsed<d.ready or s.pos.distance_squared_to(m.p)>16.0 or not Space.visible(s,m.p,s.pos):
 		return
-	# Sleeping wildlife never draws an assist away from a real threat.
-	var target: Dictionary={}
-	var range_sq:=4.8*4.8
-	for mob: Dictionary in s.battle.mobs:
-		if not mob.active or mob.hp<=0.0 or mob.get("fleeing",false):
-			continue
-		if id=="marcus" and (mob.tell<=0 or mob.titan):
-			continue
-		if id=="eldric" and mob.chill>0.0: continue
-		if id=="garrett" and mob.expose>0.0: continue
-		var distance: float=m.p.distance_squared_to(mob.p)
-		if distance<range_sq and Space.visible(s,m.p,mob.p):
-			target=mob
-			range_sq=distance
+	if id=="lily" and s.stamina>s.max_stamina-12.0: return
+	if id=="elena" and (s.battle.hurt<=0.0 or s.hp>=s.max_hp): return
+	var target:=Intent.choose(s,id,m.p,true)
 	if target.is_empty():
 		return
 	var to: Vector2=target.p
@@ -218,12 +216,10 @@ func tick(s: State,dt: float) -> void:
 	var label: String
 	match id:
 		"lily":
-			if s.stamina>s.max_stamina-12.0: return
 			s.stamina+=12.0
 			to=s.pos
 			label="+12 stamina"
 		"elena":
-			if s.battle.hurt<=0.0 or s.hp>=s.max_hp: return
 			var amount:=minf(6.0,s.max_hp-s.hp)
 			s.hp+=amount
 			to=s.pos

@@ -266,6 +266,13 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	title.size_flags_horizontal = SIZE_EXPAND_FILL
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.clip_text = true
+	if route=="family:evening" or route.begins_with("expedition:market_"):
+		# A folded screen can leave only half the width for a station.
+		# Keep the name and the Back target visible on separate lines if needed.
+		title.name = "ConversationTitle"
+		title.clip_text = false
+		title.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.tooltip_text = title.text
 	header.add_child(title)

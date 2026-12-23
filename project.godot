@@ -3,7 +3,7 @@ config_version=5
 
 [application]
 config/name="EDILAS"
-config/version="1.1.0"
+config/version="1.2.0"
 config/icon="res://icons/emblem.png"
 boot_splash/show_image=false
 boot_splash/bg_color=Color(0.027451, 0.070588, 0.117647, 1)
@@ -14,7 +14,7 @@ config/use_custom_user_dir=true
 config/custom_user_dir_name="EDILAS_Pilgrimage_G4_1218"
 config/custom_user_dir_name.edilas_preview="EDILAS_Preview_3D"
 config/name.edilas_preview="EDILAS Preview"
-config/version.edilas_preview="1.0.1-preview"
+config/version.edilas_preview="1.2.0-preview"
 
 [display]
 window/size/viewport_width=1280

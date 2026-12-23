@@ -69,10 +69,12 @@ func configure(s: State) -> void:
 	hero.battle_ready = true
 	add_child(hero)
 	_appearance = Appearance.from_state(s)
+	hero.set_years(preload("res://community/household.gd").age(s))
 	hero.configure(_appearance,false)
 	if encounter in HUMANS:
 		foe = Pilgrim.new()
 		add_child(foe)
+		(foe as Pilgrim).expression.blink_delay=1.22
 		(foe as Pilgrim).configure(Appearance.normalize(HUMANS[encounter]),false)
 		(foe as Pilgrim).equip("axe" if encounter=="grimm" else "sword")
 		foe.scale = Vector3.ONE*(2.05 if encounter=="herald" else 1.035)

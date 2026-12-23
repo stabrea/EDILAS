@@ -43,6 +43,13 @@ func run() -> void:
 	await measure("haven")
 	game.session.move_to("room","home",0)
 	await measure("farmhouse")
+	game.session.move_to("room","rainmarket",0,1,Vector2(0,1))
+	game.s.flags.market_lights=true
+	game.s.minute=1170
+	game.s.weather="rain"
+	await measure("quay")
+	game.s.weather="clear"
+	game.s.minute=620
 	game.session.move_to("field","",0,1,Vector2(-21,-2))
 	await measure("stream")
 	game.session.move_to("dungeon","dungeon0",0,1)

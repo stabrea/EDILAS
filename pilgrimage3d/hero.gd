@@ -4,6 +4,7 @@ extends Node3D
 const Geometry = preload("res://pilgrimage3d/hero_mesh.gd")
 const Appearance = preload("res://actors/appearance.gd")
 const Face = preload("res://pilgrimage3d/hero_face.gd")
+const FacialMotion = preload("res://pilgrimage3d/hero_expression.gd")
 const Clothes = preload("res://pilgrimage3d/hero_wardrobe.gd")
 const Hands = preload("res://pilgrimage3d/hero_hands.gd")
 const Drape = preload("res://pilgrimage3d/hero_drape.gd")
@@ -38,12 +39,21 @@ var _crouch := 0.0
 var _drapery := Drape.new()
 var _strike_kind := "quick"
 var battle_ready := false
+var expression := FacialMotion.new()
+var _years := 23
 var _guard_time := -10.0
 var _guard_load := 0.0
 var _exertion := preload("res://pilgrimage3d/exertion.gd").new()
 
 func set_exertion(stamina: float, cap: float, combat: bool, dt: float, reduced: bool, session_id: int) -> void:
 	_exertion.step(stamina,cap,combat,dt,reduced,session_id)
+
+func set_years(years: int) -> void:
+	var age:=clampi(years,23,78)
+	if age==_years:return
+	_years=age
+	if is_instance_valid(_head):
+		expression.rebuild(_head as MeshInstance3D,_geo,_appearance,_detailed,_years)
 
 func set_strike_kind(kind: String) -> void:
 	_strike_kind = kind if kind in ["heavy","drop"] else "quick"
@@ -108,8 +118,11 @@ func configure(look: Dictionary, detailed: bool = true) -> void:
 	Clothes.build(_geo, clean, detailed)
 	_geo.loft([[1.40,0.082,0.078,0,-0.016],[1.49,0.069,0.074,0,0],[1.58,0.079,0.078,0,0.008]],_geo.skin.darkened(0.14))
 	_mesh(_body,"Tunic",Vector3(0,-HIP,0)).scale = Vector3(_width,1.0,lerpf(_width,1.0,0.35))
-	Face.build(_geo,clean,detailed)
-	_head = _mesh(_body,"Head",Vector3(0,1.675-HIP,0.012))
+	_head = MeshInstance3D.new()
+	_head.name = "Head"
+	_body.add_child(_head)
+	_head.position = Vector3(0,1.675-HIP,0.012)
+	expression.rebuild(_head as MeshInstance3D,_geo,clean,detailed,_years)
 	Drape.cape(_geo,clean,detailed)
 	_cape = _mesh(_body,"Mantle",Vector3(0,1.432-HIP,-0.097))
 	_cape.scale = Vector3(_width,1,1)
@@ -450,6 +463,7 @@ func pose(time: float, speed: float, action: String, phase: float) -> void:
 		_blade_line(t,heavy,drop,drive*(1.0-duck))
 	if _meal.visible:
 		_meal.present(t,_head.transform*Vector3(0,-0.094,0.124),_reach_food)
+	expression.pose(_head as MeshInstance3D,time,action,_exertion.still,_detailed)
 	_exertion.draw_beads(_body,_head.transform,_shoulders,_elbows,_appearance,_detailed,action)
 
 # The ground plane remains the actor's origin. Only the skeleton jumps, so

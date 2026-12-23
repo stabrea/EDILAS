@@ -173,10 +173,10 @@ func _archive() -> void:
 	s.flags.erase("world_generation")
 	check(vault.write(s),"legacy record")
 	check(Lessons.equipped(vault.read_slot(1))=="","legacy opens unequipped")
-	for i in [1,2,3,4]:
+	for i in [1,2,3,4,5]:
 		s.flags.world_generation=i
 		check(vault.write(s),"valid world version")
-	for invalid: Variant in [0,5,"3",2.0,false,null]:
+	for invalid: Variant in [0,6,"3",2.0,false,null]:
 		s.flags.world_generation=invalid
 		check(not vault.write(s),"bad generation rejected")
 	s.flags.world_generation=3

@@ -150,6 +150,7 @@ func _ready() -> void:
 	interface.add_child(link_panel)
 	link_panel.dismissed.connect(_back,CONNECT_DEFERRED)
 	link_panel.host_requested.connect(_lan_host)
+	link_panel.relay_requested.connect(_relay_request)
 	link_panel.join_requested.connect(_lan_join)
 	link_panel.resume_requested.connect(_resume,CONNECT_DEFERRED)
 	link_panel.disconnect_requested.connect(_lan_disconnect)
@@ -191,6 +192,8 @@ func _notification(what: int) -> void:
 			_transfer_dialog_cancelled()
 		elif atlas.visible:
 			_resume()
+		elif link_panel.visible:
+			link_panel._back()
 		elif not stack.is_empty():
 			_back()
 		elif s:
@@ -207,6 +210,7 @@ func _notification(what: int) -> void:
 		get_tree().quit()
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
 		if lan.active: lan.stop("Link closed while suspended.")
+		link_panel.release_touch()
 		couch.release()
 		# Android can reclaim the process without sending a window close.
 		touch.set_active(false)
@@ -216,6 +220,7 @@ func _notification(what: int) -> void:
 			save(false)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if lan.active: lan.stop("Link closed on focus loss.")
+		link_panel.release_touch()
 		couch.release()
 		_app_focused = false
 		touch.set_active(false)
@@ -406,6 +411,8 @@ func _creator_screen(editing: bool) -> void:
 	var look := Appearance.from_state(s) if editing else Appearance.normalize(_journey_look)
 	panel.call("present",look,s.seed_value if editing else pages.world_seed,
 		s.slot if editing else pages.slot,editing,controls.text_scale,controls.reduced)
+	if editing:
+		panel.stage._model.set_years(preload("res://community/household.gd").age(s))
 
 func _roll_world() -> void:
 	if stack.is_empty() or stack.back() != "root:journey":
@@ -452,9 +459,13 @@ func _show() -> void:
 	hud.hide()
 	controls.lock()
 	var route: String = stack.back()
-	if route=="root:link" and s and _lan_available():
+	if route in ["root:link","root:visitor"]:
+		var visitor := route=="root:visitor"
+		if not _lan_available() or visitor!=(s==null):
+			_back()
+			return
 		folio.close()
-		link_panel.present(lan,controls.text_scale)
+		link_panel.present(lan,controls.text_scale,controls,visitor)
 		return
 	if route=="root:wayglass" and s:
 		folio.close()
@@ -476,6 +487,10 @@ func _show() -> void:
 			pages.update_current_path = _update_path
 			pages.update_installer_active = _update_installer_opened
 		data = pages.make(s,page)
+		if route=="root:load" and not s and _lan_available():
+			# Keep record numbers and the existing first saved journey in place.
+			data.rows.insert(data.rows.size()-1,{"id":"go:root:visitor","label":"Join a friend",
+				"detail":"Guide their lantern. No local record needed.","icon":"lantern"})
 		if route=="root:pause" and s and s.mode!="arena":
 			data.rows.insert(2,s.row("go:root:wayglass","Wayglass","Crossings, family, magic and research","waystone"))
 			# The handbook is on the Wayglass. Preserve the fourth position for
@@ -483,15 +498,15 @@ func _show() -> void:
 			data.rows = data.rows.filter(func(r: Dictionary)->bool:return r.id!="page:guide")
 			if field.use_3d:
 				if lan.active:
-					data.rows.insert(4,s.row("go:root:link","Manage LAN link","Disconnect or resume","lantern"))
-				else:
+					data.rows.insert(4,s.row("go:root:link","Manage lantern","Disconnect or resume","lantern"))
+				elif not touch_platform:
 					data.rows.insert(4,s.row("local_ally","Return to solo" if couch.enabled else "Local co-op","Two players · One screen","lantern"))
 				if data.rows.size()>9:
 					data.rows = data.rows.filter(func(r: Dictionary)->bool:return r.id!="go:beyond:chronicle")
 		if route=="root:systems":
 			data.rows.append(s.row("go:beyond:chronicle","The Chronicle","","book"))
 			if _lan_available():
-				data.rows.append(s.row("go:root:link","LAN co-op","Trusted local network · Second player guides the lantern","lantern"))
+				data.rows.append(s.row("go:root:link","Lantern co-op","Local network or private relay · A friend guides the lantern","lantern"))
 		if route=="root:rest" and Homelife.available(s):
 			Homelife.decorate(s,data)
 			data.beside_world = field.use_3d
@@ -531,9 +546,14 @@ func _show() -> void:
 			data.rows.append(s.row("go:covenant:altar","Say a prayer","","mark"))
 		if route=="story:water" and preload("res://journey/waterworks.gd").near_well(s):
 			data.rows.append(s.row("go:water:well","Draw a household pail","","gear"))
-		if group in ["water","pantry","family","stable"] and field.use_3d:
+		if group in ["water","pantry","family","stable"] and field.use_3d and (route!="family:evening" or (s.mode=="room" and s.place=="home")):
+			if route=="family:evening":
+				data.erase("vignette")
+				data.erase("portrait")
 			data.beside_world = true
 	if s and field.use_3d:
+		if group=="expedition" and s.place=="rainmarket" and page.begins_with("market_") and s.near(page):
+			data.beside_world=true
 		if KitchenStage.active(s,route):
 			data.beside_world = true
 		elif route=="puzzle:shrine" and s.place=="dungeon0" and not session.world.lookup("shrine").is_empty():
@@ -1198,6 +1218,10 @@ func _command(id: String) -> void:
 				session.advance(60)
 				s.notify("Tram shift complete · +18 gold")
 				_checkpoint()
+			elif s.mode=="room" and s.place=="rainmarket" and s.near("market_bus"):
+				session.advance(60)
+				s.notify("Platform shift complete · +12 gold")
+				_checkpoint()
 		"exit": session.leave()
 		"home": session.go_home()
 		"sleep":
@@ -1419,7 +1443,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			var nearest := 58.0
 			var hit: Dictionary = {}
+			var sign_id := ""
+			if field.use_3d and s.mode=="room" and is_instance_valid(field._scene):
+				sign_id = preload("res://pilgrimage3d/shop_signs.gd").pick(s.place,event.position,field._scene.project)
+			if sign_id!="": _ignore_pointer = true
 			for a: Dictionary in targets:
+				if sign_id!="":
+					if a.kind=="district" and a.id==sign_id and s.near(sign_id):
+						hit = a
+						break
+					continue
 				var foot := field.project(Vector2(a.p))
 				var door := field.interaction_point(a)
 				var point: Vector2 = event.position + Vector2(0,28)
@@ -1461,7 +1494,11 @@ func _process(dt: float) -> void:
 		return
 	if lan.active:
 		if link_panel.guest_controls():
-			lan.feed(Input.get_vector("ed_left","ed_right","ed_up","ed_down"),controls.held("attack"),controls.held("guard"))
+			var stick:Vector2=link_panel.touch_axis()
+			var taps:int=link_panel.touch_buttons()
+			if stick.is_zero_approx():
+				stick=Input.get_vector("ed_left","ed_right","ed_up","ed_down")
+			lan.feed(stick,controls.held("attack") or (taps&1)!=0,controls.held("guard") or (taps&2)!=0)
 		lan.poll(s,couch,paused())
 	if link_panel.visible:link_panel.refresh()
 	if pages.update_downloading and not stack.is_empty() and stack.back() == "root:updates" and is_instance_valid(folio.content):
@@ -1511,11 +1548,18 @@ func _render(dt: float) -> void:
 	var fishing: bool = not stack.is_empty() and stack.back() == "eco:fish" and folio.visible
 	var sheet := str(stack.back()) if not stack.is_empty() and folio.visible else ""
 	field.kitchen_route = sheet if field.use_3d and KitchenStage.active(s,sheet) else ""
+	field.market_focus = Vector2.INF
+	if field.use_3d and s.place=="rainmarket" and sheet.begins_with("expedition:market_"):
+		var station_id:=sheet.get_slice(":",1)
+		var stop:=session.world.lookup(station_id)
+		if not stop.is_empty() and s.near(station_id):
+			field.market_focus=Vector2(stop.p)
 	field.kitchen_dt = dt
 	field.water_route = sheet if field.use_3d and sheet.begins_with("water:") else ""
 	field.water_dt = dt
 	field.pantry_open = field.use_3d and sheet.begins_with("pantry:") and preload("res://craft/pantry.gd").available(s)
 	field.family_open = field.use_3d and sheet.begins_with("family:") and s.mode=="room" and s.place=="home"
+	field.evening_open = field.family_open and sheet=="family:evening"
 	field.yard_open = field.use_3d and sheet.begins_with("stable:") and Session.Paddock.near_yard(s)
 	field.bedside = sheet=="root:rest" and field.use_3d and Homelife.available(s)
 	field.angling.update(s,fishing,dt)
@@ -1523,7 +1567,7 @@ func _render(dt: float) -> void:
 	field.service_board = not stack.is_empty() and stack.back()=="social:tavern" and folio.visible and folio._source_data.get("beside_world",false)
 	field.update_service(s,dt)
 	field.update_valves(s,dt,controls.reduced)
-	if fishing or field.valve_board or field.service_board or field.bedside or field.pantry_open or field.family_open or field.yard_open or not field.water_route.is_empty() or not field.kitchen_route.is_empty():
+	if field.market_focus.is_finite() or fishing or field.valve_board or field.service_board or field.bedside or field.pantry_open or field.family_open or field.yard_open or not field.water_route.is_empty() or not field.kitchen_route.is_empty():
 		var edge := folio.book.position
 		var viewport_size := get_viewport().get_visible_rect().size
 		field.interaction_center = Vector2(edge.x,viewport_size.y)*0.5 if viewport_size.x >= viewport_size.y else Vector2(viewport_size.x,edge.y)*0.5
@@ -1553,6 +1597,10 @@ func _render(dt: float) -> void:
 		if Session.Crossings.STOPS.has(s.place):
 			track = Session.Crossings.STOPS[s.place][1][0]
 			objective = str(Session.Crossings.STOPS[s.place][1][1])
+			if s.place=="rainmarket":
+				var route:=Session.Crossings.RainRoute.objective(s)
+				track=route[0]
+				objective=route[1]
 			if s.place=="starport":
 				title = Session.Crossings.SKIES[s.flags.get("sky_destination",0)]
 				if Session.Watch.active(s):
@@ -1620,10 +1668,17 @@ func _render(dt: float) -> void:
 		field.use_3d and not hud._compact and build.is_empty() and not hud._alert.visible,hud._text)
 
 func _lan_available() -> bool:
-	return field.use_3d and OS.has_feature("pc") and not OS.has_feature("mobile") and not OS.has_feature("web")
+	if OS.has_feature("android") and _preview_build() and not OS.has_feature("edilas_lantern"):
+		return false
+	return field.use_3d and (OS.has_feature("pc") or OS.has_feature("android")) and not OS.has_feature("web")
+
+func _relay_request(server:String, offer:bool, invitation:String) -> void:
+	if not link_panel.visible or not _lan_available() or lan.active or (offer and not s):return
+	lan.via_relay(s,couch,server,offer,invitation)
+	link_panel.refresh.call_deferred()
 
 func _lan_host(address: String) -> void:
-	if link_panel.visible and _lan_available() and not lan.active:
+	if s and link_panel.visible and _lan_available() and not lan.active:
 		lan.host(s,couch,address)
 		link_panel.refresh.call_deferred()
 

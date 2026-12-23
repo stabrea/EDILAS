@@ -1,11 +1,15 @@
 extends RefCounted
 ## Optional crossings are destinations, never a way around a chapter gate.
+const RainRoute = preload("res://world/rain_route.gd")
+const Council = preload("res://community/briar_council.gd")
+const Transit = preload("res://world/transit.gd")
 const State = preload("res://core/state.gd")
 const PLACES := {
 	"world_tree":["Yggdrasil","Ilyra keeps the names of the living.","herb"],
 	"beast_market":["Briar Exchange","Meet the antlered queen and her court.","apple"],
 	"clinic":["Haven infirmary","Visit the apothecary or tend the wards.","poultice"],
 	"academy":["Haven Academy","Practice your timing and study with Tavi.","book"],
+	"rainmarket":["Rainmarket","Mend the night bus beacon by the canal.","lightning"],
 	"skyline":["Skyline","Find the research lab under the elevated railway.","lightning"],
 	"starport":["The Observatory","Read the sky and fly to two other worlds.","moon"],
 	"hours_palace":["Palace of Borrowed Hours","Ask Nerez what a second life costs.","mark"]
@@ -16,6 +20,7 @@ const STOPS := {
 	"academy":[["practice","Training dummy"],["classmate","Tavi’s desk"],["blackboard","Arcane blackboard"]],
 	"world_tree":[["nursery","Root nursery"],["yggdrasil","Ilyra, keeper of Yggdrasil"],["reflection","Pool of names"]],
 	"beast_market":[["beast_healer","Jun, animal healer"],["beast_queen","Queen Ora"],["orchard_stall","Foxglove fruit stall"]],
+	"rainmarket":[["market_bakery","Mina’s bakery"],["market_bus","Toma’s bus stop"],["market_radio","Suri’s radio shop"]],
 	"skyline":[["research_lab","Dr. Mira Vale"],["tram","Skyline transit"],["diner","Brass Bun diner"]],
 	"starport":[["signal_array","Signal array"],["telescope","Grand refractor"],["shuttle","Lys and Orison shuttle"]],
 	"hours_palace":[["lender","The debt clock"],["demon_palace","Nerez, the Hour-Thief"],["lost","Book of lost hours"]]
@@ -88,12 +93,11 @@ func panel(s: State,page: String) -> Dictionary:
 				var route:=circuit(s)
 				body+="\nPower · "+route.capitalize()+" · "+("One charge until midnight" if surplus(s) else "Charge spent" if _used(s,page) else "One charge per shift")
 				if route=="rail" and surplus(s) and s.stamina<s.max_stamina: rows.append(s.row(stamp+"draw","Use the rail charger","+30 stamina · Uses the charge","lightning"))
-				if route!="rail": rows.append(s.row(stamp+"rail","Power the rails","Blue lights · Charge stamina here","lightning"))
+				if route!="rail": rows.append(s.row(stamp+"rail","Power the rails","Blue lights · 1g rides and a charger","lightning"))
 				if route!="diner": rows.append(s.row(stamp+"diner","Power the diner","Amber lights · One 6g skewer at Brass Bun","skewer"))
 				if route!="normal": rows.append(s.row(stamp+"normal","Restore normal lighting","Keep unused charge","return"))
 			"diner":
 				heading="Brass Bun"
-				body="The night crew eats here before dawn. No uniforms, no questions."
 				if circuit(s)=="diner" and surplus(s):
 					rows.append(s.row(stamp+"hot","Crew skewer","6 gold · Uses the shift charge","skewer"))
 				rows.append(s.row(stamp+"lunch","Order a hearth skewer","9 gold · Goes into the pack","skewer"))
@@ -124,6 +128,22 @@ func panel(s: State,page: String) -> Dictionary:
 			"telescope":
 				body=["The blue light below is home. The narrow gold line is the old road, still lit.","There is frost on the dark side of Lys, and a repeating pulse beneath it.","Something under the rings of Orison has answered the telescope’s tracking beam."][s.flags.get("sky_destination",0)]
 				rows.append(s.row("close","Watch the sky","","day"))
+		if s.place=="rainmarket":
+			body=RainRoute.offer(s,page,rows,stamp)
+			for stop:Array in STOPS[s.place]:
+				if stop[0]==page:heading=stop[1]
+		if s.place=="beast_market":
+			body=Council.offer(s,page,rows,stamp,body)
+		if s.place=="skyline":
+			Transit.append(s,rows,page,stamp)
+			if page=="diner":
+				body=[
+					"Piri is folding paper round two buns. “Mum works the night train. Her lunch is always cold.”",
+					"Piri points towards the tram. “Tell her I saved the crisp one.”",
+					"Piri’s brass pass is warm in your hand. The two of them take their break together now."
+				][Transit.supper(s)]
+			elif page=="tram" and Transit.supper(s)==2:
+				body+="\nThe conductor is saving a seat for Piri."
 		if rows.is_empty() and _used(s,page): body+="\nReturn tomorrow."
 	else: body="Stand beside the station to use it."
 	rows.append(s.row("back","Back"))
@@ -138,8 +158,11 @@ func act(s: State,id: String) -> String:
 	for row: Dictionary in panel(s,page).rows:
 		if row.id==id: available=true
 	if not available:return ""
+	if s.place=="rainmarket":return RainRoute.act(s,args[3])
+	if args[3] in Council.VERBS:return Council.act(s,args[3])
 	var ok:=true
 	match args[3]:
+		"west","east","central","pack","deliver": return Transit.select(s,args[3])
 		"shift":
 			if not s.trade({}, {},18):return ""
 			s.flags.crossing_tram=s.day

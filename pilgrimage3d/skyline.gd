@@ -1,7 +1,8 @@
 extends Node3D
 ## The high concourse. All architecture is drawn in metres against the
-## campaign's walkable cells. Transit is cosmetic and never changes a record.
+## campaign's walkable cells. Passengers and the glidecar share the campaign clock.
 const State = preload("res://core/state.gd")
+const Signs = preload("res://pilgrimage3d/shop_signs.gd")
 const Figure = preload("res://pilgrimage3d/figures.gd")
 const BATCH = preload("res://pilgrimage3d/arena_grounds_batch.gd")
 const LAB := Vector3(-4,0,-2)
@@ -85,6 +86,7 @@ var _display: Node3D
 var _orbit: Node3D
 var _chef: Node3D
 var _keeper := Figure.new()
+var _commute := preload("res://pilgrimage3d/commute.gd").new()
 var _last := -1.0
 var _route := "normal"
 var _lamp: OmniLight3D
@@ -99,6 +101,8 @@ func _init() -> void:
 	_place("NightKitchen",_kiosk).position = SHOP
 	_place("Exchange",_exchange).position = STOP
 	_train = _place("Tram",_tram,false)
+	add_child(_commute)
+	_commute.mount(_train)
 	for i in 4:
 		var cab := _place("Courier"+str(i%2),_vehicle.bind(i%2),false)
 		cab.name = "Courier"+str(i)
@@ -137,6 +141,7 @@ func sync(s: State,reduced: bool) -> void:
 	var t:=0.0 if reduced else s.elapsed
 	_set_time(t)
 	var route:=preload("res://world/crossings.gd").circuit(s)
+	_commute.sync(s,t,route,reduced)
 	var blue:=route=="rail"
 	var target:=Vector3(0,0,-4.46) if blue else SHOP
 	if _route!=route:
@@ -161,9 +166,11 @@ func sync(s: State,reduced: bool) -> void:
 		_lamp.light_energy=1.5+.08*sin(t*3.0)
 		_pulse.position=STOP.lerp(target,.52 if reduced else fposmod(t*.63,1.0))+Y*.074
 
+func pose_rider(actor:Node3D,s:State,reduced:bool) -> void:
+	_commute.pose_rider(actor,s,reduced)
+
 func _spark(k: Kit) -> void:
 	k.glow(Vector3.ZERO,Vector3(.091,.047,.091),PAPER)
-	k.light_pool(Vector3.ZERO,PAPER,.24,.24,.84)
 
 func _wire(k: Kit,blue: bool,target: Vector3) -> void:
 	var tint:=ICE if blue else GOLD
@@ -255,12 +262,18 @@ func _plaza(k: Kit) -> void:
 			k.glow(border-Y*.31+sideward*.245*side,axis*length+Y*.047+sideward*.028,ICE)
 			var height := .76 if side<0 else .22
 			for i in range(-4 if flip else -6,5 if flip else 7):
-				if side>0 and not flip and i==0: continue
+				if (side>0 and not flip and i==0) or (side<0 and flip and i==-1): continue
 				var p := border+axis*i
 				k.box(p+Y*(height*.5),Y*height+X*.108+Z*.108,NIGHT)
 				k.glow(p+Y*height,Vector3(.14,.043,.14),GOLD if i%3==0 else ICE)
 				k.box(p-Y*.52+sideward*side*.11,Vector3(.21,.71,.21),NIGHT)
-			if side<0:
+			if side<0 and flip:
+				for pair:Vector2 in [Vector2(-6.72,-1.40),Vector2(-.22,6.72)]:
+					var support:=border+X*(pair.x+pair.y)*.5
+					var width:=pair.y-pair.x
+					k.box(support+Y*(height-.025),X*width+Y*.064+Z*.073,COPPER)
+					k.glow(support+Y*.42,X*width+Y*.021+Z*.024,ICE.darkened(.20))
+			elif side<0:
 				k.box(border+Y*(height-.025),axis*length+Y*.064+sideward*.073,COPPER)
 				k.glow(border+Y*.42,axis*length+Y*.021+sideward*.024,ICE.darkened(.20))
 			else:
@@ -310,6 +323,13 @@ func _plaza(k: Kit) -> void:
 		k.line(a-X*.45-Z*.225,a,.086,GOLD)
 		k.line(a,a+X*.45-Z*.225,.086,GOLD)
 	k.light_pool(EXIT,GOLD,1,.76,.20)
+	# Batch the fixed station glows into the concourse. This keeps the
+	# passengers and glidecar within the same visible surface budget.
+	k.light_pool(LAB+Z*.22,JADE,.94,1.04,.26)
+	k.light_pool(STOP,ICE,1.4,1.3,.28)
+	k.halo(STOP+Y*.904,X*.53,Z*.53,ICE,.61)
+	k.glint(SHOP+Vector3(.236,2.452,-.277)+OUT*.04,ROSE,.454)
+	k.light_pool(SHOP+Z*.27,ROSE,1.38,1.27,.34)
 	_beacon(k)
 
 func _beacon(k: Kit) -> void:
@@ -447,6 +467,11 @@ func _tower(k: Kit,cap: Vector3,r: float,hull: Color,tint: Color,rng: RandomNumb
 			k.halo(ad+front*.091,across*.771,Y*1.86,tint,.192)
 
 func _track(k: Kit) -> void:
+	# A short fan of steps runs from the platform to the first carriage.
+	for step in 9:
+		var p:=Vector3(-.81,step*.177+.083,-4.26-step*.106)
+		k.box(p,Vector3(1.12,.177,.16),SLATE)
+		k.glow(p+Vector3(0,.082,.08),Vector3(1.09,.018,.024),GOLD)
 	var start := Vector3(0,1.09,-5.86)
 	k.box(start,Vector3(60,.37,1.65),NIGHT)
 	for side: float in [-1,1]:
@@ -498,6 +523,9 @@ func _tram(k: Kit) -> void:
 		for i in 8:
 			var p := o+X*((i-3.5)*.395)+Y*.864+Z*.578
 			if i in [3,4]:
+				if car==0:
+					k.patch(p-Y*.227+Z*.043,X*.202,Y*.46,NIGHT)
+					continue
 				k.box(p-Y*.183,Vector3(.34,.77,.063),STEEL)
 				k.patch(p+Z*.036,X*.124,Y*.128,Color("267390"))
 			else:
@@ -522,7 +550,7 @@ func _vehicle(k: Kit,style: int) -> void:
 		k.glow(p+Z*(.062*side),Vector3(.94,.041,.031),light)
 		k.glow(Vector3(.737,0,.178*side),Vector3(.149,.089,.082),PAPER)
 		k.glow(Vector3(-.714,0,.17*side),Vector3(.183,.083,.094),ROSE)
-		k.halo(Vector3(-1.06,0,.184*side),X*.43,Z*.081,ICE,.54)
+		k.neon(Vector3(-.78,0,.184*side),Vector3(-1.031,0,.184*side),.037,ICE)
 		for ax: float in [-1,1]:
 			var lift := p+X*(ax*.465)
 			k.tube(lift-Y*.104,lift+Y*.074,.134,.12,SLATE,8)
@@ -544,7 +572,6 @@ func _laboratory(k: Kit) -> void:
 		k.tube(p+Y*.18,p+Y*.233,.04,.033,COPPER,8)
 	k.tube(Vector3(.29,.922,.24),Vector3(.29,.978,.24),.177,.158,NIGHT)
 	k.arc(Vector3(.29,.981,.24),.155,.043,0,TAU,JADE)
-	k.light_pool(Z*.22,JADE,.94,1.04,.26)
 
 func _hologram(k: Kit) -> void:
 	k.lit.loft([[-.216,.011,.011,0,0],[-.008,.145,.145,0,0],[.211,.011,.011,0,0]],JADE,6)
@@ -567,8 +594,6 @@ func _exchange(k: Kit) -> void:
 	for i in 4:
 		k.arc(Y*.888,.40,.045,i*PI*.5,i*PI*.5+1.22,ICE)
 		k.arc(Y*.89,.28,.025,i*PI*.5+.21,i*PI*.5+1.45,GOLD)
-	k.light_pool(Vector3.ZERO,ICE,1.4,1.3,.28)
-	k.halo(Y*.904,X*.53,Z*.53,ICE,.61)
 	for side: float in [-1,1]:
 		var stem := X*side*.427-Z*.195
 		k.tube(stem+Y*.744,stem+Y*1.325,.066,.038,STEEL,6)
@@ -586,8 +611,12 @@ func _kiosk(k: Kit) -> void:
 		var p := Y*.472+face*(.547 if face==X else .448)
 		k.patch(p,along*.371,Y*.163,NIGHT)
 		k.patch(p+face*.005,along*.329,Y*.113,Color("7d253d"))
+		# Repeat the steaming bowl on the two counter fronts.
+		var badge := p+face*.016
+		k.patch(badge,along*.168,Y*.014,GOLD)
+		k.lit.quad(badge-along*.14-Y*.022,badge+along*.14-Y*.022,badge+along*.066-Y*.10,badge-along*.066-Y*.10,ROSE)
 		for m in 3:
-			k.patch(p+face*.016+along*((m-1)*.203),along*.047,Y*.053,GOLD)
+			k.patch(badge+along*((m-1)*.067)+Y*.061,along*.011,Y*.03,GOLD)
 	for i in 3:
 		var p := Vector3(i*.336-.35,.90,.248)
 		k.tube(p,p+Y*.137,.082,.157,PAPER,10)
@@ -608,15 +637,13 @@ func _kiosk(k: Kit) -> void:
 		k.tube(p+Vector3(-.09,-.056,.312),p+Vector3(.09,-.056,.312),.077,.077,tint,6)
 	k.box(Vector3(0,2.162,-.43),Vector3(1.282,.136,.163),COPPER)
 	# Bowl-and-steam enamel sign, parallel to the silhouette seen from town.
-	var sign := Vector3(.236,2.452,-.277)
-	k.tube(sign-OUT*.081,sign,.332,.332,NIGHT,16)
+	var sign := Signs.BOWL
+	k.tube(sign-OUT*.081,sign,Signs.RADIUS,Signs.RADIUS,NIGHT,16)
 	k.patch(sign+OUT*.016, EAST*.194,Y*.024,GOLD)
 	k.lit.quad(sign-EAST*.156+OUT*.024,sign+EAST*.156+OUT*.024,sign+EAST*.083-Y*.134+OUT*.024,sign-EAST*.083-Y*.134+OUT*.024,ROSE)
 	for i in 3:
 		var p := sign+Y*.057+EAST*(i-1)*.078+OUT*.033
 		k.lit.tube([p,p+Y*.051+EAST*.017,p+Y*.115-EAST*.013],[.011],GOLD,5)
-	k.glint(sign+OUT*.04,ROSE,.454)
-	k.light_pool(Z*.27,ROSE,1.38,1.27,.34)
 
 func _cook(k: Kit) -> void:
 	# A little kettle with a porcelain toque, articulated through its whole

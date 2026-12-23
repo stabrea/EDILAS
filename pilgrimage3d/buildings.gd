@@ -18,8 +18,10 @@ const CREAM := Color("ffe4a2")
 const CLOTH := Color("ae3341")
 
 static var _library: Dictionary = {}
-static var _timber: StandardMaterial3D
-static var _glass: StandardMaterial3D
+# Keep the finish in the otherwise unused opacity byte. All triangles are
+# opaque, including the lamp cores and the light behind the window frames.
+enum Finish { PLAIN, WOOD, LIME, CLAY, METAL, GLASS, LAMP, STONEWORK }
+static var _finish: ShaderMaterial
 
 static func make(anchor: Dictionary) -> Node3D:
 	var kind := str(anchor.get("art",anchor.get("id","home")))
@@ -28,13 +30,13 @@ static func make(anchor: Dictionary) -> Node3D:
 	var region := clampi(int(anchor.get("region",0)),0,TILES.size()-1) if kind=="town" else 0
 	var key := kind+str(region)
 	if not _library.has(key):
-		if _timber == null:
+		if _finish == null:
 			_materials()
 		var builder := Builder.new()
 		builder.house(kind,region)
 		var mesh := ArrayMesh.new()
-		builder.body.bake(mesh,_timber)
-		builder.glass.bake(mesh,_glass)
+		builder.body.bake(mesh,_finish)
+		builder.glass.bake(mesh,_finish)
 		_library[key] = mesh
 	var building := MeshInstance3D.new()
 	building.name = "House_"+key
@@ -42,28 +44,24 @@ static func make(anchor: Dictionary) -> Node3D:
 	return building
 
 static func _materials() -> void:
-	_timber = StandardMaterial3D.new()
-	_timber.vertex_color_use_as_albedo = true
-	_timber.vertex_color_is_srgb = true
-	_timber.roughness = 0.85
-	# Grain modulation in local face coordinates: horizontal on long timbers,
-	# cross-cut at the ends, more diffuse on the limewash.
+	# One small repeating field. Red follows growth rings, green is the
+	# broad fired variation across a roof, blue carries the grit and pores.
 	var grain := Image.create(96,96,false,Image.FORMAT_RGB8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 88723
 	for y: int in 96:
-		var streak := rng.randf_range(0.942,0.995)
+		var v := y*TAU/96.0
+		var streak := rng.randf_range(-.12,.12)
 		for x: int in 96:
-			var wave := sin(x*TAU/96.0+0.42*cos(y*TAU/96.0))
-			var fibre := sin(y*TAU*14.0/96.0+wave*2.8)
-			var v := clampf(streak+fibre*0.045+rng.randf_range(-0.05,0.04),0.82,1.0)
-			grain.set_pixel(x,y,Color(v,v,v))
+			var u := x*TAU/96.0
+			var curl := sin(2*u+.84*cos(3*v))
+			var rings := .5+streak+.34*sin(v*11+curl*2.8+.48*sin(5*u))
+			var wash := .5+.19*cos(4*u+curl+3*v)+.17*sin(v*7-2*u)+.11*sin(u*11+9*v)
+			grain.set_pixel(x,y,Color(rings,wash,rng.randf()))
 	grain.generate_mipmaps()
-	_timber.albedo_texture = ImageTexture.create_from_image(grain)
-	_glass = StandardMaterial3D.new()
-	_glass.vertex_color_use_as_albedo = true
-	_glass.vertex_color_is_srgb = true
-	_glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_finish = ShaderMaterial.new()
+	_finish.shader = preload("res://pilgrimage3d/house_finish.gdshader")
+	_finish.set_shader_parameter("grain",ImageTexture.create_from_image(grain))
 
 class Surface:
 	var v := PackedVector3Array()
@@ -78,21 +76,30 @@ class Surface:
 		c.append(tint)
 		t.append(uv)
 
-	func face(a: Vector3,b: Vector3,d: Vector3,e: Vector3,tint: Color,upper: Color = Color.TRANSPARENT) -> void:
+	func face(a: Vector3,b: Vector3,d: Vector3,e: Vector3,tint: Color,upper: Color = Color.TRANSPARENT,finish := Finish.PLAIN) -> void:
 		var i := v.size()
 		var axis := (b-a).cross(e-a).normalized()
-		var dx := (b-a).length()
-		var dy := (e-a).length()
 		var top := tint if upper.a==0 else upper
+		var u := Vector2.RIGHT
+		var w := Vector2.DOWN
+		# Run grain along the long edge of posts, boards and diagonal braces.
+		if finish == Finish.WOOD:
+			var dx := a.distance_to(b)
+			var dy := a.distance_to(e)
+			u = (Vector2.DOWN if dy>dx else Vector2.RIGHT)*dx
+			w = (Vector2.RIGHT if dy>dx else Vector2.DOWN)*dy
+		tint.a = float(finish)/8.0
+		top.a = tint.a
 		push(a,axis,tint,Vector2.ZERO)
-		push(b,axis,tint,Vector2(dx,0))
-		push(d,axis,top,Vector2(dx,dy))
-		push(e,axis,top,Vector2(0,dy))
+		push(b,axis,tint,u)
+		push(d,axis,top,u+w)
+		push(e,axis,top,w)
 		indices.append_array(PackedInt32Array([i,i+2,i+1,i,i+3,i+2]))
 
-	func triangle(a: Vector3,b: Vector3,d: Vector3,tint: Color) -> void:
+	func triangle(a: Vector3,b: Vector3,d: Vector3,tint: Color,finish := Finish.PLAIN) -> void:
 		var i := v.size()
 		var normal := (b-a).cross(d-a).normalized()
+		tint.a = float(finish)/8.0
 		push(a,normal,tint,Vector2.ZERO)
 		push(b,normal,tint,Vector2.RIGHT)
 		push(d,normal,tint,Vector2(0.5,1))
@@ -126,7 +133,7 @@ class Builder:
 		plaster = Color(RENDER[region]) if hall else Color({"shop":"edc188","tavern":"dc9f67"}.get(kind,"ebba7f"))
 		eave = 2.7 if hall else (2.58 if kind=="tavern" else 2.42)
 		rise = 1.45 if hall else (1.02 if kind=="shop" else 1.26)
-		box(Vector3(0,eave*0.5,0),Vector3(2.78,eave,2.78),plaster)
+		box(Vector3(0,eave*0.5,0),Vector3(2.78,eave,2.78),plaster,Finish.LIME)
 		box(Vector3(0,0.19,0),Vector3(2.91,0.38,2.91),IRON)
 		wall(false,kind)
 		door(kind)
@@ -154,32 +161,42 @@ class Builder:
 			standard()
 
 	# Surface winding is clockwise in Godot. Build in wall-local coordinates.
-	func prism(p: Vector3,u: Vector3,v: Vector3,w: Vector3,col: Color) -> void:
+	func surface_type(col: Color,finish: int) -> int:
+		if finish != Finish.PLAIN:
+			return finish
+		if col == BARK or col == OAK or col == BIRCH:
+			return Finish.WOOD
+		if col == BRASS or col == IRON:
+			return Finish.METAL
+		return Finish.PLAIN
+
+	func prism(p: Vector3,u: Vector3,v: Vector3,w: Vector3,col: Color,finish: int) -> void:
 		var a := frame*p
 		var x := frame*u
 		var y := frame*v
 		var z := frame*w
 		var dark := col.darkened(0.12)
-		body.face(a-x-y+z,a+x-y+z,a+x+y+z,a-x+y+z,col)
-		body.face(a+x-y-z,a-x-y-z,a-x+y-z,a+x+y-z,col)
-		body.face(a+x-y+z,a+x-y-z,a+x+y-z,a+x+y+z,dark)
-		body.face(a-x-y-z,a-x-y+z,a-x+y+z,a-x+y-z,dark)
-		body.face(a-x+y+z,a+x+y+z,a+x+y-z,a-x+y-z,col.lightened(0.08))
-		body.face(a-x-y-z,a+x-y-z,a+x-y+z,a-x-y+z,col.darkened(0.24))
+		finish = surface_type(col,finish)
+		body.face(a-x-y+z,a+x-y+z,a+x+y+z,a-x+y+z,col,Color.TRANSPARENT,finish)
+		body.face(a+x-y-z,a-x-y-z,a-x+y-z,a+x+y-z,col,Color.TRANSPARENT,finish)
+		body.face(a+x-y+z,a+x-y-z,a+x+y-z,a+x+y+z,dark,Color.TRANSPARENT,finish)
+		body.face(a-x-y-z,a-x-y+z,a-x+y+z,a-x+y-z,dark,Color.TRANSPARENT,finish)
+		body.face(a-x+y+z,a+x+y+z,a+x+y-z,a-x+y-z,col.lightened(0.08),Color.TRANSPARENT,finish)
+		body.face(a-x-y-z,a+x-y-z,a+x-y+z,a-x-y+z,col.darkened(0.24),Color.TRANSPARENT,finish)
 
-	func box(p: Vector3,d: Vector3,col: Color) -> void:
-		prism(p,Vector3.RIGHT*d.x*.5,Vector3.UP*d.y*.5,Vector3.BACK*d.z*.5,col)
+	func box(p: Vector3,d: Vector3,col: Color,finish := Finish.PLAIN) -> void:
+		prism(p,Vector3.RIGHT*d.x*.5,Vector3.UP*d.y*.5,Vector3.BACK*d.z*.5,col,finish)
 
 	func beam(a: Vector3,b: Vector3,width: float,col: Color) -> void:
 		var u := (b-a).normalized()
 		var w := Vector3.BACK if absf(u.z)<0.98 else Vector3.RIGHT
 		var v := w.cross(u).normalized()
-		prism((a+b)*.5,(b-a)*.5,v*width*.5,u.cross(v)*width*.5,col)
+		prism((a+b)*.5,(b-a)*.5,v*width*.5,u.cross(v)*width*.5,col,Finish.PLAIN)
 
-	func flat(x: float,y: float,z: float,w: float,h: float,col: Color,lit := false) -> void:
-		var surface := glass if lit else body
+	func flat(x: float,y: float,z: float,w: float,h: float,col: Color,finish := Finish.PLAIN) -> void:
+		var surface := glass if finish==Finish.LAMP else body
 		surface.face(frame*Vector3(x-w*.5,y-h*.5,z),frame*Vector3(x+w*.5,y-h*.5,z),
-			frame*Vector3(x+w*.5,y+h*.5,z),frame*Vector3(x-w*.5,y+h*.5,z),col)
+			frame*Vector3(x+w*.5,y+h*.5,z),frame*Vector3(x-w*.5,y+h*.5,z),col,Color.TRANSPARENT,surface_type(col,finish))
 
 	# A dark mortar bed sits behind the stones. Only the outward bevels
 	# and faces are needed, so every course still fits the same mesh.
@@ -192,7 +209,7 @@ class Builder:
 		var q := b+frame*Vector3(-.018,.01,.023)
 		var r := c+frame*Vector3(-.012,-.018,.023)
 		var t := d+frame*Vector3(.012,-.018,.023)
-		body.face(p,q,r,t,col.darkened(.11),col)
+		body.face(p,q,r,t,col.darkened(.11),col,Finish.STONEWORK)
 		body.face(a,b,q,p,col.darkened(.31))
 		body.face(b,c,r,q,col.darkened(.12))
 		body.face(c,d,t,r,col.lightened(.11))
@@ -258,9 +275,9 @@ class Builder:
 		var p := z+.046
 		flat(x,y,p,w-.008,h-.035,DARK)
 		glass.face(frame*Vector3(x-w*.40,y-h*.43,p+.003),frame*Vector3(x+w*.40,y-h*.43,p+.003),
-				frame*Vector3(x+w*.40,y+h*.42,p+.003),frame*Vector3(x-w*.40,y+h*.42,p+.003),Color("e48927"),CREAM)
-		flat(x,y,p+.008,.037,h,BARK)
-		flat(x,y+.083*h,p+.009,w,.038,BARK)
+				frame*Vector3(x+w*.40,y+h*.42,p+.003),frame*Vector3(x-w*.40,y+h*.42,p+.003),Color("e48927"),CREAM,Finish.GLASS)
+		flat(x,y,p+.014,.035,h,BARK)
+		box(Vector3(x,y+.083*h,p+.023),Vector3(w,.037,.029),OAK)
 		for s: float in [-1,1]:
 			# Projecting jambs and canted lintels give the glass a deep reveal.
 			box(Vector3(x+w*.45*s,y-.084*h,p+.024),Vector3(.046,h*.81,.067),OAK)
@@ -299,16 +316,16 @@ class Builder:
 
 	func door(kind: String) -> void:
 		for i: int in 3:
-			box(Vector3(0,.061+.108*i,1.64-.12*i),Vector3(1.28-.11*i,.115,.29),STONE.darkened(.21-.067*i))
+			box(Vector3(0,.061+.108*i,1.64-.12*i),Vector3(1.28-.11*i,.115,.29),STONE.darkened(.21-.067*i),Finish.STONEWORK)
 		box(Vector3(0,1.18,1.42),Vector3(1.05,1.89,.13),BARK)
 		flat(0,1.19,1.49,.92,1.78,DARK)
 		var paint := OAK.lerp(roof,.43 if kind=="home" else .82)
 		for i: int in 6:
 			var x := (float(i)-2.5)*.149
-			flat(x,.956,1.494,.135,1.28,paint.darkened(.11+float(i%3)*.055))
-			flat(x-.057,.956,1.496,.017,1.28,paint.lightened(.075))
-			flat(x,1.74,1.496,.13,.30,AMBER,true)
-			flat(x,1.95,1.496,.13,.092,CREAM,true)
+			flat(x,.956,1.494,.135,1.28,paint.darkened(.11+float(i%3)*.055),Finish.WOOD)
+			flat(x-.057,.956,1.496,.017,1.28,paint.lightened(.075),Finish.WOOD)
+			flat(x,1.74,1.496,.13,.30,AMBER,Finish.LAMP)
+			flat(x,1.95,1.496,.13,.092,CREAM,Finish.LAMP)
 		for h: float in [.45,1.21,1.55]:
 			box(Vector3(0,h,1.504),Vector3(.9,.058,.042),IRON)
 			for x: float in [-.387,.387]:
@@ -326,16 +343,16 @@ class Builder:
 		box(Vector3(x,y+.25,1.54),Vector3(.054,.061,.36),IRON)
 		box(p,Vector3(.18,.37,.16),DARK)
 		for sign_x: float in [-1,1]:
-			flat(x+sign_x*.04,y,1.741,.067,.262,CREAM,true)
+			flat(x+sign_x*.04,y,1.741,.067,.262,CREAM,Finish.LAMP)
 		flat(x,y+.07,1.743,.16,.022,IRON)
 		for dy: float in [-.16,.16]:
 			box(p+Vector3.UP*dy,Vector3(.23,.044,.204),BRASS)
 		glass.face(frame*(p+Vector3(.093,-.13,.06)),frame*(p+Vector3(.093,-.13,-.06)),
-			frame*(p+Vector3(.093,.13,-.06)),frame*(p+Vector3(.093,.13,.06)),AMBER)
+			frame*(p+Vector3(.093,.13,-.06)),frame*(p+Vector3(.093,.13,.06)),AMBER,CREAM,Finish.LAMP)
 
 	func gable(hall: bool) -> void:
 		var y := eave+rise
-		body.triangle(frame*Vector3(-1.41,eave-.06,1.402),frame*Vector3(1.41,eave-.06,1.402),frame*Vector3(0,y,1.402),plaster.darkened(.13))
+		body.triangle(frame*Vector3(-1.41,eave-.06,1.402),frame*Vector3(1.41,eave-.06,1.402),frame*Vector3(0,y,1.402),plaster.darkened(.13),Finish.LIME)
 		for x: float in [-1.07,-.78,-.49,.49,.78,1.07]:
 			var h := rise*(1.0-absf(x)/1.48)
 			box(Vector3(x,eave+h*.5-.10,1.42),Vector3(.077,h,.08),BARK)
@@ -393,10 +410,22 @@ class Builder:
 					# The lower lip catches the sun. Occlusion under the next
 					# row stays readable when the camera pulls back.
 					var lip := tilt*.115+n*.009
-					body.face(a+lip,b+lip,b+tilt,a+tilt,tile,tile.darkened(.30))
-					if side > 0:
-						body.face(a,b,b+lip,a+lip,tile.lightened(.065),tile.lightened(.17))
-						body.face(a-n*.048,b-n*.048,b,a,tile.darkened(.47))
+					if side < 0:
+						body.face(a+lip,b+lip,b+tilt,a+tilt,tile,tile.darkened(.30),Finish.CLAY)
+						continue
+					# A hand-pressed roll along one side, with a clipped foot.
+					# Keep the eave uneven without lifting the tile off its bed.
+					var shoulder := a.lerp(b,.74+.045*sin(3*i+j))
+					var crest := n*(.012+.004*cos(i+4*j))
+					var left := a+right*.013
+					var right_end := b-right*.016+tilt*(.032*sin(i*7+j))
+					body.face(a+lip,shoulder+lip+crest,shoulder+tilt+crest,a+tilt,tile,tile.darkened(.30),Finish.CLAY)
+					body.face(shoulder+lip+crest,b+lip,b+tilt,shoulder+tilt+crest,tile.darkened(.12),tile.darkened(.38),Finish.CLAY)
+					var nose := shoulder+lip+crest
+					body.triangle(left,right_end,nose,tile.lightened(.09),Finish.CLAY)
+					body.triangle(left,nose,a+lip,tile.lightened(.16),Finish.CLAY)
+					body.triangle(right_end,b+lip,nose,tile.lightened(.04),Finish.CLAY)
+					body.face(left-n*.048,right_end-n*.048,right_end,left,tile.darkened(.47))
 			if side>0:
 				facet(edge+half+Vector3(.036,.084,.022),Vector3(.087,.197,.092),BRASS)
 		ridge(peak)
@@ -413,7 +442,7 @@ class Builder:
 			for j: int in 4:
 				var near: Vector3 = cap[j]
 				var far: Vector3 = cap[j+1]
-				body.face(a+near,b+near,b+far,a+far,clay,clay.lightened(.103))
+				body.face(a+near,b+near,b+far,a+far,clay,clay.lightened(.103),Finish.CLAY)
 				body.triangle(b,b+far,b+near,clay.darkened(.24))
 		for s: float in [-1,1]:
 			facet(Vector3(1.641*s,peak+.126,0),Vector3(.098,.196,.119),BRASS)
@@ -425,8 +454,8 @@ class Builder:
 		var y := eave+rise+.092
 		var z := 1.192
 		var fascia := Vector3(x,y,z)
-		box(fascia+Vector3(0,-.81,-.343),Vector3(.9,.667,.686),plaster)
-		body.triangle(fascia+Vector3(-.455,-.49,0),fascia+Vector3(.455,-.49,0),fascia,plaster)
+		box(fascia+Vector3(0,-.81,-.343),Vector3(.9,.667,.686),plaster,Finish.LIME)
+		body.triangle(fascia+Vector3(-.455,-.49,0),fascia+Vector3(.455,-.49,0),fascia,plaster,Finish.LIME)
 		for side: float in [-1,1]:
 			var p := fascia+Vector3(.46*side,-.49,.023)
 			box(p+Vector3(0,-.34,0),Vector3(.08,.713,.081),BARK)
@@ -441,7 +470,7 @@ class Builder:
 					var a := row-Vector3.BACK*(.25*j+.124)-length*.12
 					var b := a+length*.24
 					var step := slope*.25+normal*.014
-					body.face(a,b,b+step,a+step,roof.darkened(.21),roof.lightened(.04+.045*float(j%3)))
+					body.face(a,b,b+step,a+step,roof.darkened(.21),roof.lightened(.04+.045*float(j%3)),Finish.CLAY)
 			beam(ridge,ridge+slope,.094,OAK)
 			beam(ridge+normal*.04,ridge+slope+normal*.04,.038,BRASS)
 			beam(ridge+slope,ridge+slope-Vector3.BACK*.87,.085,BARK)
@@ -453,7 +482,7 @@ class Builder:
 		box(p-Vector3.UP*.103,Vector3(.35,1.63,.399),IRON)
 		for i: int in 8:
 			var tint := STONE.darkened(.068*float((i*7)%4))
-			box(p+Vector3.UP*(i*.148-.436),Vector3(.386,.137,.432),tint)
+			box(p+Vector3.UP*(i*.148-.436),Vector3(.386,.137,.432),tint,Finish.STONEWORK)
 			var x := .073 if i%2 else -.054
 			flat(p.x+x,p.y+i*.148-.436,p.z+.218,.013,.125,IRON)
 			# Return the mortar joints around the east face, offset each course.

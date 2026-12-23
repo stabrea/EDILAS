@@ -29,9 +29,40 @@ vec3 masonry(vec2 p, vec2 chip) {
 		smoothstep(0.36,0.46,lip)*max(0.0,1.0-fract(p.y)*1.6),seed);
 }
 
+// Nearest projecting corner when neither of its two sides touches land.
+// Only the nearest quadrant can influence the half-metre shore fringe.
+float water_edge(vec2 p, int mask) {
+	float shore = edge_distance(p,mask);
+	vec2 q = fract(p+0.5);
+	int corner = q.y<0.5 ? (q.x<0.5 ? 16 : 32) : (q.x<0.5 ? 128 : 64);
+	if ((mask & corner) != 0) {
+		shore = min(shore,length(min(q,1.0-q)));
+	}
+	return shore;
+}
+
+// Rounded fieldstones. Each course has its own pitch. Return recessed
+// mortar, sandstone shade and a two-axis slope for the lit shoulders.
+vec4 paving(vec2 q, float pixel) {
+	float row = floor(q.y);
+	q.x = q.x * (0.91+0.18*fract(row*0.731)) + row*0.443;
+	vec2 cell = floor(q);
+	float seed = fract(dot(cell,vec2(0.371,0.719))+fract(cell.x*0.27)*fract(row*0.57));
+	vec2 face = fract(q)-0.5;
+	vec2 shoulder = max(abs(face)-vec2(0.285,0.185),vec2(0.0));
+	vec2 curve = shoulder*vec2(4.65,3.17);
+	float radius = length(curve);
+	float aa = clamp(pixel*4.3,0.078,0.36);
+	float gap = smoothstep(0.84-aa,0.84+aa,radius+0.07*(seed-0.5));
+	vec2 slope = sign(face)*curve*smoothstep(0.19,0.71,radius)*(1.0-gap);
+	return vec4(gap,seed,slope);
+}
+
 void fragment() {
 	int kind = int(UV.x+0.5);
 	vec2 p = at.xz;
+	float pixel = length(fwidth(p));
+	int mask = int(UV.y+0.5);
 	vec3 tint = COLOR.rgb;
 	vec3 noise = texture(fleck, (p + at.y*vec2(0.31,0.79))/5.0).rgb - vec3(0.5);
 	vec3 dust = texture(fleck, p*0.087).rgb - vec3(0.5);
@@ -44,17 +75,28 @@ void fragment() {
 		float worn = smoothstep(0.13,0.39,dust.g + noise.g*0.4 + noise.b*0.12);
 		tint += vec3(0.33,0.30,0.13)*mottling;
 		tint = mix(tint,tint*vec3(1.20,0.93,0.81),0.78*worn);
+		// Broad cool hollows interrupt the grass beneath warm seed heads.
+		float patch_light = texture(fleck,p*0.026+vec2(0.47,0.31)).g;
+		float hollow_shade = 1.0-smoothstep(0.19,0.59,patch_light+dust.g*0.44);
+		tint *= mix(vec3(1.046,1.03,0.992),vec3(0.75,0.84,0.93),hollow_shade);
 		tint *= 1.0 + noise.b*0.054;
-		float edge = edge_distance(p,int(UV.y+0.5));
+		float edge = edge_distance(p,mask);
 		float stone_gap = 0.0;
 		if (kind == 2) {
-			float trail = smoothstep(0.0,0.19,edge + noise.g*0.43 + noise.b*0.12 + dust.g*0.31);
-			vec3 block = masonry(p*vec2(2.10,3.22),noise.rg*0.27);
-			stone_gap = block.x;
-			vec3 earth = vec3(0.586,0.455,0.337) + dust.g*0.10 + noise.r*0.095;
-			earth *= 0.89+0.19*block.z-0.21*block.x+0.135*block.y;
-			earth *= 0.88+0.12*smoothstep(0.1,0.49,edge);
+			float verge = edge+noise.g*0.24+dust.g*0.23+noise.b*0.044;
+			float trail = smoothstep(0.006,0.21,verge);
+			vec2 bed = p*vec2(1.87,2.79)+dust.gr*vec2(0.19,0.056)+noise.gr*vec2(0.14,0.044);
+			vec4 block = paving(bed,pixel);
+			float laid = smoothstep(0.09,0.29,verge+0.15*dust.g);
+			stone_gap = block.x*laid;
+			vec3 stone = mix(vec3(0.49,0.39,0.33),vec3(0.702,0.56,0.398),block.y);
+			stone *= 1.0-0.27*block.x-0.14*hollow_shade;
+			vec3 earth = mix(vec3(0.42,0.316,0.212),stone,laid);
+			earth += 0.11*dust.g+0.064*noise.r+0.045*noise.g;
 			tint = mix(tint,earth,trail);
+			vec2 slope = (block.zw*0.36+noise.rb*0.072)*laid;
+			NORMAL = normalize(NORMAL+mat3(VIEW_MATRIX)*vec3(slope.x,0.0,slope.y));
+			rough -= 0.19*laid*(1.0-block.x);
 		}
 		if (rain > 0.0) {
 			// Dark wet soil, specular cobbles, shallow pools in worn hollows.
@@ -80,7 +122,7 @@ void fragment() {
 		vec3 block = masonry(uv,noise.rg*0.188);
 		tint *= (0.72 + block.z*0.33 - block.x*0.36 + block.y*0.17
 			+ noise.b*0.09 + noise.g*0.32 + dust.g*0.25);
-		float ledge = kind == 3 ? edge_distance(p,int(UV.y+0.5)) : at.y;
+		float ledge = kind == 3 ? edge_distance(p,mask) : at.y;
 		float moss = smoothstep(0.21,0.35,noise.g*0.5 + dust.g + noise.r*0.23 + block.x*0.15 - ledge*0.17);
 		tint = mix(tint,vec3(0.19,0.27,0.16)+noise.r*0.1,moss*0.67);
 		tint *= 0.54 + 0.46*smoothstep(0.0,0.67,ledge);
@@ -94,7 +136,7 @@ void fragment() {
 		float peg = smoothstep(0.055,0.1,length((d-vec2(0.036,0.2))*vec2(6.0,1.0)));
 		float grain = texture(fleck,vec2(p.x*0.11,p.y*1.6+noise.g*0.11)).g;
 		tint *= (0.78 + 0.22*shade + grain*0.23 + noise.b*0.055) * (0.58+edge*0.42) * (0.68+peg*0.32);
-		tint *= 0.70 + 0.30*smoothstep(0.0,0.60,edge_distance(p,int(UV.y+0.5)));
+		tint *= 0.70 + 0.30*smoothstep(0.0,0.60,edge_distance(p,mask));
 		// Light falls away beneath the rafters, leaving a pool at the hearth.
 		tint *= 1.0 - 0.22 * smoothstep(0.57,1.16,length(p/vec2(7.2,5.6)));
 	} else if (kind == 5) {
@@ -107,38 +149,63 @@ void fragment() {
 		float thread = 1.0-smoothstep(0.015,0.035,abs(width-0.72+0.19*(zig-0.25)));
 		tint = mix(tint,vec3(0.92,0.65,0.32),0.82*max(max(trim,thread),leaf*0.54));
 		tint *= 1.0 + noise.b*0.19;
-	} else if (kind == 6 || kind == 7) {
+	} else if (kind == 6) {
+		// Two scales of current carry short reflected slivers downstream.
+		// Keep the bed stationary, with no screen copy or transparent pass.
 		float time = TIME*flow;
-		float shore = edge_distance(p,int(UV.y+0.5));
+		float shore = water_edge(p,mask);
+		float bank = shore+noise.g*0.14+noise.r*0.032;
+		float shallows = 1.0-smoothstep(0.025,0.49,bank);
+		float depth = COLOR.a<0.999 ? 1.0-COLOR.a : 0.72+0.15*dust.g;
+		float deep = smoothstep(0.16,0.99,depth)*(1.0-0.93*shallows);
+		vec2 stream = p-vec2(0.0,0.31)*time;
+		float swell = texture(fleck,stream*vec2(0.129,0.054)).g-0.5;
+		vec2 surf = vec2(p.x-p.y,p.x+p.y);
+		vec2 drift = surf*vec2(0.066,0.276)+vec2(0.024,-0.095)*time;
+		float ripple = texture(fleck,drift+vec2(0.0,swell*0.049)).g-0.5;
+		float crosswave = texture(fleck,surf*vec2(0.157,0.358)+vec2(-0.029,-0.063)*time).g-0.5;
+		float wave = ripple+crosswave*(0.41+0.22*rain);
+		float sky = smoothstep(0.03,0.32,wave+0.33*swell);
+		float glint = smoothstep(0.295,0.47,wave)*smoothstep(-0.07,0.27,swell+0.38*dust.g);
+		vec3 bed = mix(vec3(0.22,0.633,0.541),vec3(0.035,0.192,0.309),deep);
+		bed += vec3(0.089,0.148,0.097)*(dust.g+0.48*noise.g+0.36*noise.r*shallows);
+		// Soft moving filaments of light on submerged gravel.
+		float caustic = 1.0-smoothstep(0.014,0.117,abs(swell+noise.g*0.52+ripple*0.22));
+		bed += vec3(0.112,0.144,0.081)*caustic*(1.0-deep)*(1.0-rain);
+		bed *= 0.55+0.45*smoothstep(0.0,0.15,shore);
+		tint = mix(bed,vec3(0.53,0.75,0.839),sky*(0.19+0.13*deep));
+		float whitewater = 1.0-smoothstep(0.013,0.044+min(0.03,pixel*0.39),abs(bank-0.144+wave*0.11));
+		whitewater *= smoothstep(-0.21,0.26,swell+noise.g+0.19*wave);
+		float light = glint*(0.84-0.39*rain)+0.49*whitewater;
+		tint = mix(tint,vec3(0.93,0.994,0.934),min(1.0,light));
+		tint = mix(tint,vec3(0.56,0.74,0.83),frost*shallows*0.68);
+		shine = vec3(0.164,0.23,0.236)*light;
+		vec2 slope = vec2(wave+swell*0.45,wave-swell*0.39)*(0.36+0.10*rain);
+		NORMAL = normalize(NORMAL+mat3(VIEW_MATRIX)*vec3(slope.x,0.0,slope.y));
+		rough = 0.31+0.12*rain+0.12*shallows;
+		specular = 0.54;
+	} else if (kind == 7) {
+		float time = TIME*flow;
+		float shore = edge_distance(p,mask);
 		vec2 surf = vec2(p.x-p.y,p.x+p.y);
 		vec2 ripples = texture(fleck,surf*vec2(0.072,0.38)+vec2(-0.025,0.061)*time).rg;
 		float curl = sin(surf.y*14.0 + ripples.x*12.0 + 2.1*time);
 		float foam = smoothstep(0.91,0.99,curl)*(0.28+0.49*ripples.y);
 		float rim = 1.0-smoothstep(0.10,0.55,shore+noise.g*0.12);
-		if (kind == 6) {
-			// Vertex opacity stores bank depth for the river's opaque floor.
-			float run = 1.0-COLOR.a;
-			if (run>0.001) {
-				tint = mix(vec3(0.22,0.66,0.57),vec3(0.036,0.14,0.285),smoothstep(0.17,0.99,run));
-				float lace = texture(fleck,p*vec2(0.19,0.074)+vec2(0.0,-time*0.096)).g;
-				shine += vec3(0.04,0.14,0.13)*smoothstep(0.67,0.92,lace)*(1.12-run*0.82);
-			}
-			tint = mix(tint,vec3(0.21,0.47,0.425),0.66*rim + noise.r*0.17 + dust.g*0.32);
-			float crest = smoothstep(0.68,0.84,ripples.x)*foam;
-			float line = 1.0-smoothstep(0.012,0.048,abs(shore-0.105-ripples.y*0.077+noise.g*0.11));
-			float sun = 0.24*line + 0.49*crest + 0.08*foam;
-			tint += vec3(0.9,1.0,0.87)*sun;
-			shine += vec3(0.33,0.70,0.69)*(sun+0.047);
-			tint = mix(tint,vec3(0.56,0.74,0.83),frost*rim*0.68);
-			rough = 0.48-0.15*rain;
-		} else {
-			tint *= 0.7+0.21*curl+rim*0.17;
-			shine += COLOR.rgb*(0.36+abs(noise.g)*2.0+foam);
-		}
+		tint *= 0.7+0.21*curl+rim*0.17;
+		shine += COLOR.rgb*(0.36+abs(noise.g)*2.0+foam);
 	} else if (kind == 8) {
 		shine = COLOR.rgb*1.3;
 	} else {
 		tint *= 1.0+noise.r*0.14;
+	}
+	if (kind>=1 && kind<=3 && mask>=16) {
+		// The opposite side of the same waterline, on soil and rock.
+		float distance_to_water = edge_distance(p,mask >> 4);
+		float wet = (1.0-smoothstep(0.038,0.29,distance_to_water+noise.g*0.19+dust.g*0.086))*(1.0-0.78*frost);
+		tint = mix(tint,tint*vec3(0.56,0.68,0.78)+vec3(0.021,0.034,0.037),wet);
+		rough = mix(rough,0.39,wet);
+		specular = mix(specular,0.48,wet);
 	}
 	ALBEDO = OUTPUT_IS_SRGB ? tint : pow(max(tint,vec3(0.0)),vec3(2.2));
 	ROUGHNESS = rough;

@@ -141,10 +141,18 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 	var ground: String = tile.ground
 	var mask := 0
 	var wet := ground in ["water","hazard"]
+	# Low four bits mark exposed edges. The upper four mark water beside
+	# dry ground, or a diagonal bank around a bend on the water surface.
+	var waterside := 0
+	var depths := Vector4.ZERO
 	for side: int in 4:
 		var d: Vector2i = DIRECTIONS[side]
 		var next: Dictionary = world.tile(p+d)
 		var outward := Vector3(d.x,0,d.y)
+		if next.ground == "water":
+			waterside |= 1 << (side+4)
+			if ground == "water":
+				depths[side] = float(next.get("depth",0))
 		if next.ground == "wall":
 			_wall(center+outward*0.54,side,biome,s.place)
 		elif wet and not next.ground in ["water","hazard"]:
@@ -157,20 +165,29 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 	_in = SOUTH
 	if _room:
 		_plank(center,p,s.place,mask)
+	elif ground == "water":
+		var base := Color("114154")
+		_flat(center-UP*0.065,base,Kind.WATER,mask)
+		var start := _colors.size()-4
+		var depth := float(tile.get("depth",0))
+		for i: int in 4:
+			# NW, NE, SE, SW. Share one depth sample between adjoining
+			# chunks and round the shallows around projecting banks.
+			var before := (i+3)%4
+			var open_corner := (mask & ((1<<i)|(1<<before))) == 0
+			if depth==0.0 and not open_corner: continue
+			var diagonal: Dictionary = world.tile(p+DIRECTIONS[before]+DIRECTIONS[i])
+			if open_corner and diagonal.ground != "water":
+				mask |= 1 << (i+4)
+			if depth>0.0:
+				var total := depth+depths[before]+depths[i]+float(diagonal.get("depth",0))
+				_colors[start+i] = Color(base,1.0-total/12.0)
+		for i: int in 4:
+			_type[start+i] = Vector2(Kind.WATER,mask)
 	elif wet:
-		var water := ground == "water"
-		_flat(center-UP*0.065,Color("114154") if water else FIRE[biome],Kind.WATER if water else Kind.RIFT,mask)
-		if tile.has("depth"):
-			# Shared corner samples soften the depth bands across chunk seams.
-			for i: int in 4:
-				var dx := Vector2i.LEFT if i in [0,3] else Vector2i.RIGHT
-				var dz := Vector2i.UP if i<2 else Vector2i.DOWN
-				var depth := float(tile.depth)
-				for side: Vector2i in [dx,dz,dx+dz]:
-					depth+=float(world.tile(p+side).get("depth",0))
-				_colors[_colors.size()-4+i]=Color("114154",1.0-depth/12.0)
+		_flat(center-UP*0.065,FIRE[biome],Kind.RIFT,mask)
 	elif tile.has("ridge"):
-		_flat(center,ROCK[biome],Kind.STONE,mask)
+		_flat(center,ROCK[biome],Kind.STONE,mask|waterside)
 		_ridge(center,tile.ridge)
 	elif tile.get("bridge",false):
 		_crossing(center)
@@ -180,7 +197,7 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 			tone = tone.lerp(Color("bd976d"),0.23)
 		if ground=="grass":
 			tone = tone.lerp(WILD[biome],0.4)
-		_flat(center,tone,Kind.STONE,mask)
+		_flat(center,tone,Kind.STONE,mask|waterside)
 		if _below:
 			_weathered_stone(center,tone,mask)
 		elif _rng.randf()<0.16:
@@ -191,7 +208,7 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 			tone = tone.lerp(MEADOW[0],0.48)
 		if _keeper=="haven" and ground=="road":
 			tone = tone.lerp(Color("66eacf"),0.4)
-		_flat(center,tone,Kind.LANE if ground=="road" else Kind.GRASS,mask)
+		_flat(center,tone,Kind.LANE if ground=="road" else Kind.GRASS,mask|waterside)
 		var cleared := _adit!=Vector2i.MAX and absi(p.x-_adit.x)<=2 and absi(p.y-_adit.y)<=2
 		if tile.get("ivy",false):
 			_ivy(center)

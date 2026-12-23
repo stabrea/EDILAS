@@ -26,7 +26,7 @@ def run(args, log):
 
 def skip_sources(directory, names):
     excluded = shutil.ignore_patterns(
-        ".git", ".godot", ".DS_Store", "evidence", "docs", "plans", "tests", "__pycache__",
+        ".git", ".godot", ".DS_Store", "tools", "evidence", "docs", "plans", "tests", "__pycache__",
         "test*.gd", "test*.gd.uid", "*_test.gd", "*_test.gd.uid", "make_bank.gd*", "profile.gd*", "plates.gd*", "source",
         "godot", "export-local", "export_credentials.cfg")(directory, names)
     for name in names:

@@ -359,8 +359,8 @@ func _friend(s: State, dt: float) -> void:
 	var delta := s.pos - origin
 	if delta.length() > 5.5 or not Space.fits(s,origin):
 		b.companion = s.pos
-	elif delta.length() > 1.05:
-		b.companion = Space.move_safe(s,origin,delta.limit_length(dt * 4.5))
+	else:
+		b.companion = preload("res://community/party_intent.gd").escort(s,origin,dt)
 	if s.companion == "elena" and b.heal_pending and b.tend <= 0 and s.hp > 0:
 		s.hp = minf(s.max_hp,s.hp + 5.0)
 		b.heal_pending = false
@@ -368,8 +368,8 @@ func _friend(s: State, dt: float) -> void:
 	if b.assist > 0:
 		return
 	b.assist = 0.18
-	var target := Space.nearest(s,b.companion,4.8)
-	if target and target.active:
+	var target := preload("res://community/party_intent.gd").strike_target(s)
+	if target:
 		b.assist = 2.2
 		target.hp -= 4 + s.level * 0.65
 		target.hurt = 0.14

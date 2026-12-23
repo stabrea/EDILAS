@@ -63,7 +63,7 @@ def main():
         shutil.copy2(base/'Contents/Resources'/name,res/name)
     shutil.copy2(pack,res/'EDILAS.pck')
     info.update(CFBundleIdentifier=APP_ID, CFBundleDisplayName=TITLE, CFBundleName=TITLE,
-                CFBundleShortVersionString='1.0.1', CFBundleVersion='3')
+                CFBundleShortVersionString='1.2.0', CFBundleVersion='4')
     with (app/'Contents/Info.plist').open('xb') as f:
         plistlib.dump(info,f)
     subprocess.run(['codesign','--force','--sign','-','--timestamp=none',app],check=True)

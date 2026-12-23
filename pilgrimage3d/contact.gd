@@ -18,6 +18,8 @@ const CREW := Vector3(.0,0,.05)
 var _watcher: Figure
 var _drone: Node3D
 var _petals: Node3D
+var _rings: Node3D
+var _sectors: Array[Node3D] = []
 var _shield: Node3D
 var _pad: Node3D
 var _signal: MeshInstance3D
@@ -67,6 +69,18 @@ func _build() -> void:
 		b.lit.ell(axis*.85+Y*.12,Vector3.ONE*.06,GOLD,Vector3.ZERO,6)
 	b.ring(Y*.09,.92,.046,STEEL)
 	b.commit(_shield)
+	# Each returned pulse illuminates one third of the ward around Vale.
+	for sector in 3:
+		var pane := _unit("Lock"+str(sector+1),_shield)
+		_sectors.append(pane)
+		for j in 12:
+			var theta := TAU*(sector*12+j)/36.0
+			var a := X.rotated(Y,theta)*.86+Y*.62
+			var edge := X.rotated(Y,theta+TAU/36.0)*.86+Y*.62
+			b.lit.tube([a,edge],[.044,.044],ICE,5)
+		var d := X.rotated(Y,TAU*(sector+.5)/3.0)
+		b.lit.ell(d*.87+Y*.62,Vector3.ONE*.1,GOLD,Vector3.ZERO,6)
+		b.commit(pane)
 	_drone = _unit("RedSentry",self)
 	_petals = _unit("Petals",_drone)
 	b.pot(Vector3.ZERO,Vector3(.49,.53,.4),DARK,12)
@@ -90,6 +104,16 @@ func _build() -> void:
 		b.lit.tube([shoulder-tangent*.12,tip],[.031,.006],LILAC,5)
 		b.lit.ell(tip,Vector3.ONE*.04,ROSE,Vector3.ZERO,6)
 	b.commit(_petals)
+	_rings = _unit("Orison",_drone)
+	for i in 2:
+		var axis := Basis(X if i==0 else Y,.96)
+		for j in 32:
+			var a := axis*X.rotated(Z,TAU*j/32.0)
+			var edge := axis*X.rotated(Z,TAU*(j+1)/32.0)
+			b.lit.tube([a,edge],[.029,.029],GOLD if i==0 else LILAC,5)
+			if j%16==0:
+				b.lit.ell(a,Vector3.ONE*.11,ROSE,Vector3.ZERO,7)
+	b.commit(_rings)
 	_pad = _unit("ShieldRelay",self)
 	for k in 4:
 		var d := X.rotated(Y,TAU*k/4.0)
@@ -117,6 +141,17 @@ func _spot(i: int) -> Vector3:
 	var cell: Vector2i = Watch.Crossings.TARGETS[i]
 	return Vector3(cell.x,.155,cell.y)
 
+func _forecast(w: Dictionary, progress: float) -> void:
+	var index: int = w.order[w.phase]
+	var previous := Watch.flight(w.stop,index,progress)
+	for step in range(1,25):
+		var u := lerpf(progress,1.0,step/24.0)
+		var next := Watch.flight(w.stop,index,u)
+		if next.distance_squared_to(previous)>.0001:
+			var tint := LILAC if w.stop==1 else GOLD
+			_beam(previous,previous.lerp(next,.58),.024,Color(tint,.78))
+		previous = next
+
 func sync(s: State,reduced: bool) -> void:
 	var w := Watch.frame_for(s)
 	if w.is_empty():
@@ -127,16 +162,21 @@ func sync(s: State,reduced: bool) -> void:
 	if _drone==null: _build()
 	show()
 	var age: float = s.elapsed-w.since
-	var key := [s.get_instance_id(),w.phase,w.since,w.retreat,reduced,floori(age*30),Watch.in_reach(s),s.pos.distance_squared_to(Vector2.ZERO)<0.69]
+	var ready := Watch.in_reach(s)
+	var near_vale := s.pos.distance_squared_to(Vector2.ZERO)<.69
+	var key := [s.get_instance_id(),w.stop,w.phase,w.since,w.retreat,w.alert,reduced,floori(age*30),ready,near_vale]
 	if _stamp==key: return
 	_stamp=key
 	_mesh.clear_surfaces()
 	_open=false
 	var t := 0.0 if reduced else age
 	var pulse := .5+.5*cos(t*6.0)
-	_watcher.visible = not key[-1]
+	_watcher.visible = not near_vale
 	_watcher.pose(t,0.0,"guard" if w.phase<3 else "idle",0.0)
 	_shield.rotation.y = t*.47
+	var locked: int = w.order.find(w.emitter) if w.retreat else w.phase
+	for i in _sectors.size():
+		_sectors[i].visible = i<locked
 	_ring(CREW+Y*.075,.89,.035,1,ICE)
 	_drone.visible = w.phase<3 and (w.phase==0 or age>.41)
 	_pad.visible = w.phase<3
@@ -145,31 +185,43 @@ func sync(s: State,reduced: bool) -> void:
 		_pad.position = node
 		_pad.rotation.y = t*.4
 		_watcher.rotation.y = atan2(node.x,node.z)
-		var ready := Watch.in_reach(s)
 		var pad_tint := ICE if ready else ROSE if w.alert else GOLD
 		var countdown := clampf(1.0-age/w.span,0,1)
 		_ring(node,1.15,.027,1.0,Color(ICE,.5))
 		_ring(node,1.32,.051,countdown,pad_tint)
+		if ready:
+			# A raised check stays legible even when the player covers the pad.
+			var mark := node+Y*2.28
+			var across := (X-Z).normalized()
+			_beam(mark-across*.31,mark-Y*.24,.058,ICE)
+			_beam(mark-Y*.24,mark+across*.44+Y*.35,.058,ICE)
 		if _drone.visible:
+			_forecast(w,.55 if reduced else 1.0-countdown)
 			var at := Watch.probe(w,s.elapsed,reduced)
 			_drone.position = at
 			_drone.rotation = Vector3(-.43-.12*pulse,.73+.13*cos(.65*t),.025)
-			_petals.rotation.z = t*(1.24 if w.stop==1 else -1.51)
+			_petals.visible = w.stop==1
+			_rings.visible = w.stop==2
+			_petals.rotation.z = t*1.24
+			_rings.rotation.z = .46-t*1.51
 			for i in 8:
 				var u := i/8.0
 				_beam(at.lerp(node,u),at.lerp(node,u+.075),.017 if not w.alert else .03,ROSE)
 			if w.alert:
-				var lock := clampf(1.0-(w.since+w.span-s.elapsed)/1.65,0,1)
+				var lock := 1.0 if reduced else clampf(1.0-(w.since+w.span-s.elapsed)/Watch.WARNING,0,1)
 				var intercept := CREW+Y*1.6+(at-CREW).slide(Y).normalized()*.5
 				_beam(at,at.lerp(intercept,lock),.018,Color(ROSE,.76))
 			_ring(Vector3(at.x,.09,at.z),.42+pulse*.12,.016,1.0,ROSE)
 	if w.emitter>=0 and s.elapsed-w.pulse < Watch.FLASH:
 		var u := clampf((s.elapsed-w.pulse)/Watch.FLASH,0,1)
 		if reduced: u=.55
-		var contact: Vector3=w.hit
+		var contact: Vector3 = Watch.flight(w.stop,w.emitter,.55) if reduced else w.hit
 		var ray := ROSE if w.retreat else ICE
 		var start := CREW+Y*1.58 if w.retreat else _spot(w.emitter)+Y*.75
 		_beam(start,contact,.09*(1-u),ray)
+		if not w.retreat and u>0:
+			var end := CREW+Y*.62
+			_beam(start.lerp(end,maxf(0,u-.32)),start.lerp(end,u),.055,ICE)
 		var base := CREW+Y*.105 if w.retreat else start-Y*.74
 		_ring(base,.5+u*1.28,.069*(1-u),1,ray)
 		if not reduced:

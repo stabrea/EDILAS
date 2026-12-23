@@ -11,6 +11,7 @@ const Districts = {
 	"world_tree":preload("res://pilgrimage3d/world_tree.gd"),
 	"hours_palace":preload("res://pilgrimage3d/hours_palace.gd"),
 	"starport":preload("res://pilgrimage3d/starport.gd"),
+	"rainmarket":preload("res://pilgrimage3d/rainmarket.gd"),
 	"skyline":preload("res://pilgrimage3d/skyline.gd"),
 	"beast_market":preload("res://pilgrimage3d/beast_market.gd")
 }
@@ -27,13 +28,14 @@ var viewport := SubViewport.new()
 var camera := Camera3D.new()
 var _stage := Node3D.new()
 var _sun := DirectionalLight3D.new()
+var _rim := DirectionalLight3D.new()
 var _env := Environment.new()
 var _guide := OmniLight3D.new()
 var _lanterns: Array[OmniLight3D] = []
 var _terrain: GDScript
 var _buildings: GDScript
 var _props: GDScript
-var _trees: GDScript
+var _trees := preload("res://pilgrimage3d/trees.gd").new()
 var _dungeon: GDScript
 var _blocks: GDScript
 var _timber: GDScript
@@ -45,6 +47,7 @@ var _haul := preload("res://pilgrimage3d/haul.gd").new()
 var _orchard := preload("res://pilgrimage3d/orchard.gd").new()
 var _wilds := preload("res://pilgrimage3d/wilds.gd").new()
 var _contact := preload("res://pilgrimage3d/contact.gd").new()
+var _keepsake := preload("res://pilgrimage3d/hearth_gift.gd").new()
 var _waterworks := preload("res://pilgrimage3d/waterworks.gd").new()
 var _pantry := preload("res://pilgrimage3d/pantry.gd").new()
 var _climate := -1
@@ -78,6 +81,7 @@ var _elevation := 0.0
 var _wood := {}
 var _quiet := false
 var _shade: Texture2D
+var _passengers: Node3D
 var _dressing: Node3D
 var _contacts := MultiMeshInstance3D.new()
 var _cutaway := ShaderMaterial.new()
@@ -110,11 +114,17 @@ func _ready() -> void:
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	_stage.add_child(_sun)
+	_stage.add_child(_rim)
+	_rim.name="Horizon"
+	_rim.shadow_enabled=false
+	_rim.rotation_degrees=Vector3(-12.0,154.0,0.0)
+	_rim.light_specular=0.52
 	_sun.shadow_enabled = true
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	_sun.directional_shadow_max_distance = 53
 	_sun.shadow_opacity = 0.87
-	_sun.shadow_normal_bias = 0.46
+	_sun.shadow_normal_bias = 0.88
+	_sun.shadow_bias = 0.067
 	_sun.shadow_blur = 2.0
 	_stage.add_child(_guide)
 	_guide.light_color = Color("#ffe3ba")
@@ -129,7 +139,6 @@ func _ready() -> void:
 	_terrain = load("res://pilgrimage3d/terrain.gd")
 	_buildings = load("res://pilgrimage3d/buildings.gd")
 	_props = load("res://pilgrimage3d/props.gd")
-	_trees = load("res://pilgrimage3d/trees.gd")
 	_dungeon = load("res://pilgrimage3d/dungeon.gd")
 	_blocks = load("res://pilgrimage3d/blockart.gd")
 	_timber = load("res://journey/timber.gd")
@@ -141,6 +150,7 @@ func _ready() -> void:
 	_stage.add_child(_wilds)
 	_stage.add_child(_contact)
 	_stage.add_child(_waterworks)
+	_stage.add_child(_keepsake)
 	_stage.add_child(_pantry)
 	_cutaway.shader = preload("res://pilgrimage3d/cutaway.gdshader")
 	_contacts.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -230,6 +240,11 @@ func _frame(field: Node2D,s: State) -> void:
 		_center=s.pos*0.46
 		camera.size=maxf(11.5-1.25*zoom,16.8*size.y/maxf(1.0,size.x))
 		match s.place:
+			"rainmarket":
+				_pitch=0.61
+				_center=s.pos*0.41+Vector2(0,-1.2)
+				_elevation=1.35
+				camera.size=maxf(12.2-1.12*zoom,17.6*size.y/maxf(1.0,size.x))
 			"world_tree":
 				_pitch=0.60
 				_elevation=1.55
@@ -248,6 +263,14 @@ func _frame(field: Node2D,s: State) -> void:
 		camera.size = maxf(3.8,5.4*size.y/maxf(1.0,size.x))
 		_elevation = 1.05
 		_pitch = 0.55
+	elif field.market_focus.is_finite():
+		_pitch=0.46
+		_elevation=1.04
+		camera.size=maxf(4.35,5.9*size.y/maxf(1.0,size.x))
+	elif field.evening_open:
+		_pitch=0.52
+		_elevation=1.14
+		camera.size=maxf(3.15,4.4*size.y/maxf(1.0,size.x))
 	elif field.family_open or field.yard_open:
 		camera.size = maxf(5.6,7.9*size.y/maxf(1.0,size.x))
 	elif _kitchen.visible:
@@ -258,13 +281,15 @@ func _frame(field: Node2D,s: State) -> void:
 	elif field.valve_board:
 		camera.size = maxf(7.7,9.8*size.y/maxf(1.0,size.x))
 	_pixels = size.y/camera.size
-	if _kitchen.visible or field.bedside or _waterworks.active or _pantry.visible or field.family_open or field.yard_open:
+	if field.market_focus.is_finite() or _kitchen.visible or field.bedside or _waterworks.active or _pantry.visible or field.family_open or field.yard_open:
 		var delta: Vector2 = (size*0.5-field.interaction_center)/_pixels
 		var focal := Vector2(-4.15,-2.9) if field.bedside else _kitchen.focus
 		if _waterworks.active: focal = _waterworks.focus
 		if _pantry.visible: focal = _pantry.focus
-		if field.family_open: focal = Vector2(2,0)
+		if field.family_open: focal = Vector2(2,-.44) if field.evening_open else Vector2(2,0)
 		if field.yard_open: focal = Vector2(0,5)
+		if field.market_focus.is_finite():
+			focal=field.market_focus.lerp(s.pos,0.32)
 		_center = focal+RIGHT*delta.x+DOWN*delta.y/sin(_pitch)
 	elif field.angling.active or field.angling.landing > 0 or field.valve_board or field.service_board:
 		var anchor: Vector2 = field.interaction_center
@@ -316,7 +341,12 @@ func _light(s: State) -> void:
 		lamp.visible = i<_warm.size()
 		if not lamp.visible: continue
 		lamp.position = _warm[i]
+		var candle := room and ((s.place=="tavern" and i<2) or (s.place=="home" and i==0 and Homelife.lit(s)))
+		lamp.omni_range = 2.5 if candle else 3.5
+		lamp.light_color = Color("#ffa14e") if candle else Color("#ffb15d")
 		lamp.light_energy = (lerpf(1.68,1.18,daylight) if room else 1.48 if deep else lerpf(1.58,0.12,daylight))*(1.0 if _quiet else 1.0+0.05*sin(s.elapsed*6.6+i*3))
+		if candle:
+			lamp.light_energy *= 0.58 if s.place=="home" else 0.97
 	if room and _objects.has("hearth"):
 		var light := _objects.hearth.node.get_node_or_null("Hearthlight") as OmniLight3D
 		if light:
@@ -324,7 +354,9 @@ func _light(s: State) -> void:
 
 func sync(field: Node2D,s: State,reduced: bool) -> void:
 	_quiet = reduced
+	_trees.sync(s.elapsed,reduced)
 	_kitchen.sync(s,field._world,field.kitchen_route,field.kitchen_dt,reduced)
+	_keepsake.sync(s,reduced,field.kitchen_dt)
 	_waterworks.sync(s,field._world,field.water_route,field.water_dt,reduced)
 	_pantry.sync(s,field.pantry_open,field.kitchen_dt,reduced)
 	_frame(field,s)
@@ -342,6 +374,9 @@ func sync(field: Node2D,s: State,reduced: bool) -> void:
 		dt = 0.0
 		if district:
 			_dressing=Districts[s.place].new()
+			if s.place=="rainmarket":
+				_passengers=preload("res://pilgrimage3d/rain_people.gd").new()
+				_dressing.add_child(_passengers)
 		elif s.mode=="room":
 			_dressing = _props.dressing(s.place)
 		elif s.mode=="dungeon" and s.place=="dungeon0":
@@ -360,6 +395,7 @@ func sync(field: Node2D,s: State,reduced: bool) -> void:
 		scan = s.blocks.size() != _stack_count or ((dt == 0.0 or field._build != "") and _stacks_changed(s))
 	if district:
 		_dressing.sync(s,reduced)
+		if _passengers:_passengers.sync(s,reduced,field.kitchen_dt if field.market_focus.is_finite() else 0.0)
 	elif scan:
 		_refresh = 0.20
 		_stream(field,s,cell)
@@ -378,10 +414,16 @@ func sync(field: Node2D,s: State,reduced: bool) -> void:
 		_env.ambient_light_energy=0.61
 		_sun.light_energy=0.76
 		_guide.light_energy=0.6
+	preload("res://pilgrimage3d/skylight.gd").apply(s,_env,_sun,_rim,reduced)
 	for entry: Dictionary in _stations:
 		_dungeon.sync(entry.node,entry.anchor,s,field._valves,field._drain_clock)
 	_cast.sync(field,s,dt,reduced,_wood)
-	_cast.hero.visible = not _pantry.visible and not preload("res://journey/bath.gd").bathing(s)
+	_cast.hero.visible = not field.evening_open and not _pantry.visible and not preload("res://journey/bath.gd").bathing(s)
+	if field.market_focus.is_finite():
+		var gaze:=s.pos.direction_to(field.market_focus)
+		_cast.hero.rotation.y=atan2(gaze.x,gaze.y)
+		_cast.hero._weapon.hide()
+	if district and s.place=="skyline": _dressing.pose_rider(_cast.hero,s,reduced)
 	_waterworks.pose(_cast.hero,s)
 	if _objects.has("well"): _objects.well.node.visible = not _waterworks.at_well
 	if s.mode=="room" and _objects.has("chest"): _objects.chest.node.visible = not _pantry.visible
@@ -394,6 +436,7 @@ func sync(field: Node2D,s: State,reduced: bool) -> void:
 	_haul.sync(s,reduced,camera)
 
 func _clear() -> void:
+	_passengers=null
 	if is_instance_valid(_dressing):
 		_dressing.queue_free()
 		_dressing = null
@@ -504,6 +547,14 @@ func _stream(field: Node2D,s: State,center: Vector2i) -> void:
 		_contacts_dirty = false
 	lights.sort_custom(func(a:Vector3,b:Vector3)->bool: return a.distance_squared_to(at(s.pos)) < b.distance_squared_to(at(s.pos)))
 	_warm = lights.slice(0,4)
+	# The same four local lights follow the candles on the tables.
+	# Keep both banks lit, independent of which guest is nearest.
+	if s.mode=="room" and s.place=="tavern":
+		_warm.assign([Vector3(-3.93,1.44,2.12),Vector3(3.67,1.44,2.12),
+			Vector3(-1.9,1.67,-1.1),Vector3(2.08,1.67,-1.1)])
+	elif s.mode=="room" and s.place=="home" and Homelife.lit(s):
+		_warm.push_front(Vector3(1.63,1.32,0.22))
+		if _warm.size()>4: _warm.resize(4)
 	if s.mode=="room":
 		_panes.clear()
 		for chunk: Node3D in _ground.values():

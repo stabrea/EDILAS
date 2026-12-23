@@ -149,6 +149,9 @@ func _construct() -> void:
 	add_child(_orbit)
 	_heavens()
 	_ship()
+	_tern.name="Tern"
+	_tern.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_orbit.add_child(_tern)
 	for lamp: OmniLight3D in [_beacon,_dusk]:
 		lamp.shadow_enabled = false
 		lamp.omni_range = 5.5
@@ -481,9 +484,62 @@ func sync(s: State,reduced: bool) -> void:
 	var edge := aspect*.5+.22
 	_visitor.position = Vector3((pass_time*2.0-1.0)*edge*direction,.297+.072*sin(1.75*PI*pass_time+1.0),.4)
 	_visitor.basis = (Basis(Vector3.BACK,cos(pass_time*TAU)*.29)*Basis(X,.54+.18*cos(pass_time*TAU))*Basis(Y,PI if direction<0 else 0.0)).scaled(Vector3.ONE*.041)
+	_rescue(s,t,reduced,width)
 	# A low plinth remains visible where a tall instrument would mask the hero.
 	for station in _panels:
 		var offset := Vector2(station.position.x,station.position.z)-s.pos
 		var front := (offset.x+offset.y)*.7071
 		var crossing := absf(offset.x-offset.y)*.7071
 		station.visible = not (front>0.16 and front<2.67 and crossing<.66)
+
+# A winged postal cutter, one batch per view. The stern lights and the
+# receiver agree even when movement is disabled. No timer gates the puzzle.
+static var _cutters: Dictionary={}
+var _tern:=MeshInstance3D.new()
+var _tern_mark:=-1
+
+static func _hull(mark:int)->ArrayMesh:
+	if _cutters.has(mark):return _cutters[mark]
+	var c:=Batch.new()
+	var running_light:=FLAME if mark==7 else ICE if mark==1 else VIOLET if mark==2 else Color("e36262")
+	c.lit.ell(Vector3.ZERO,Vector3(.65,.261,.188),NIGHT,Vector3.ZERO,8)
+	c.lit.ell(Vector3(.15,.149,.04),Vector3(.35,.164,.176),IRON,Vector3.ZERO,7)
+	c.lit.ell(Vector3(.24,.174,.119),Vector3(.21,.091,.134),PEARL,Vector3.ZERO,6)
+	c.lit.tube([Vector3(-.49,0,.14),Vector3(.4,0,.14),Vector3(.659,.03,0)],[.059,.055,.009],BRASS,6)
+	for sign_y:float in [-1,1]:
+		var joint:=Vector3(-.15,.159*sign_y,0)
+		var tip:=Vector3(-.85,.721*sign_y,.063)
+		var edge:=Vector3(-.64,.302*sign_y,.107)
+		c.lit.tri(joint,tip,edge,running_light.darkened(.28))
+		c.lit.tri(joint,tip,Vector3(.21,.207*sign_y,0),BRONZE)
+		c.lit.tube([tip,joint],[.013,.038],BRASS,5)
+		c.lit.tube([tip,edge],[.014,.021],PEARL,5)
+	var lamps:=2 if mark==1 else 3 if mark==2 else 5 if mark==7 else 1
+	for i in lamps:
+		var center:=Vector3(-.8-.276*i,0,.103)
+		c.lit.ell(center,Vector3(.099,.083,.071),running_light,Vector3.ZERO,5)
+	if mark==7:
+		c.lit.tube([Vector3(-.45,-.08,0),Vector3(-1.55,-.13,0),Vector3(-2.08,-.073,0)],[.05,.026,.005],FLAME,5)
+	var model:=c.bake(true)[1]
+	_cutters[mark]=model
+	return model
+
+func _rescue(s:State,t:float,reduced:bool,width:float) -> void:
+	var mission:Variant=s.flags.get("post_tern",0)
+	var saved:bool=mission is int and mission==7
+	var mark:=7 if saved else _stop
+	if _tern_mark!=mark:
+		_tern_mark=mark
+		_tern.mesh=_hull(mark)
+	_tern.visible=_stop>0 or saved or (mission is int and mission==3)
+	if not _tern.visible:return
+	var side:float=-1.0 if _stop==1 else 1.0
+	var path:=t*.64
+	var drift:=sin(path)*.072 if not saved else sin(path*.56)*.188
+	var rate:=2.0 if mark==1 else 3.0 if mark==2 else 6.0
+	var beat:=fposmod(t,rate)
+	var pulse:=0.0 if reduced or saved else 1.0-smoothstep(0.0,.46,beat)
+	_tern.position=Vector3((side*.231+drift)*width,.348+.036*cos(path),.317)
+	_tern.rotation=Vector3(.41*sin(path),PI if side<0 else 0.0,.22*cos(path))
+	_tern.scale=Vector3.ONE*(.046+.010*pulse)
+	if not saved:_beacon.light_energy+=pulse*1.14

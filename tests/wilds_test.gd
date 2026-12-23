@@ -89,7 +89,7 @@ func interconnected() -> void:
 
 func play(game: Session) -> void:
 	var s := game.s
-	ok(game.world.atlas.generation==4,"new game opts into version 4")
+	ok(game.world.atlas.generation==5,"new game opts into version 5")
 	var p := Frontier.reef(s.seed_value)
 	s.pos=Vector2(p)
 	ok(not Body.fits(s,s.pos,true) and not Swim.active(s),"cannot swim through a locked region")

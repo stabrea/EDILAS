@@ -7,7 +7,7 @@ const CONTACT := &"narrows_touch"
 const DELAY := 0.62
 
 static func nearby(s: State) -> bool:
-	return s.mode=="field" and s.flags.get("world_generation",1)==4 and s.pos.x<=-21 and s.pos.x>=-59 and absf(s.pos.y)<=29
+	return s.mode=="field" and s.flags.get("world_generation",1) in [4,5] and s.pos.x<=-21 and s.pos.x>=-59 and absf(s.pos.y)<=29
 
 static func location(s: State) -> Vector2:
 	var phase := s.elapsed*0.64+float(s.seed_value&31)*0.19

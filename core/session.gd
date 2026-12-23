@@ -70,7 +70,7 @@ func begin(slot: int, world_seed: int, difficulty: int, previous: State = null) 
 	s = State.new()
 	# New journeys opt in; pre-variant saves keep their original shrine rules.
 	s.flags["mine_ruleset"] = 1
-	s.flags["world_generation"] = World.Terrain.WILDS
+	s.flags["world_generation"] = World.Terrain.DISTRICTS
 	s.seed_value = world_seed
 	s.slot = slot
 	s.difficulty = difficulty

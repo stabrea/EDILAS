@@ -3,10 +3,13 @@ extends RefCounted
 ## untrusted networks. Guests send only a steering vector and two buttons after joining.
 const State = preload("res://core/state.gd")
 const Couch = preload("res://multiplayer/couch.gd")
+const Route = preload("res://multiplayer/lantern_route.gd")
+var route: Route
 const PORT := 49736
 const COMMAND := 16
 const SURVEY := 152
 const MAGIC := 0x45444c31
+const GOODBYE := 0x45444c58
 const LOBBY_MS := 120000
 const LOST_MS := 3500
 const IDLE_MS := 250
@@ -81,7 +84,7 @@ func host(s: State, couch: Couch, ip: String) -> bool:
 	address = ip
 	hosting = true
 	active = true
-	code = str(randi_range(100000,999999))
+	code = str(100000+Crypto.new().generate_random_bytes(4).decode_u32(0)%900000)
 	_start = Time.get_ticks_msec()
 	status = "Waiting for one friend. Invite expires in two minutes."
 	return true
@@ -104,6 +107,73 @@ func join(ip: String, invite: String) -> bool:
 	status = "Connecting…"
 	return true
 
+func via_relay(s: State, couch: Couch, server: String, offer: bool, invite: String="", local_port: int=0) -> bool:
+	if active:return false
+	# Joining from Records needs no campaign. A host must own a living pilgrim.
+	if (offer and not s) or not couch or couch.enabled or (s and (s.mode=="arena" or s.hp<=0)):
+		status="Finish combat and leave local co-op before connecting."
+		return false
+	var pipe:=Route.new()
+	if not pipe.begin(server,offer,invite,local_port):
+		status=pipe.reason
+		return false
+	route=pipe
+	hosting=offer
+	address=server
+	active=true
+	_owner=s.get_instance_id() if s else 0
+	_ally=couch
+	_start=Time.get_ticks_msec()
+	_last=_start
+	status="Connecting to relay…"
+	return true
+
+func _through_relay(s: State, couch: Couch, now: int) -> void:
+	var current := s.get_instance_id() if s else 0
+	if _owner!=current or couch!=_ally or (not hosting and couch.enabled):
+		stop("Record changed. Relay closed.")
+		return
+	route.advance(now)
+	if route.phase==Route.Phase.CLOSED:
+		stop(route.reason)
+		return
+	if route.phase==Route.Phase.WAITING:
+		code=route.ticket
+		status="Share the invitation privately. It expires in two minutes."
+	if route.phase!=Route.Phase.PAIRED:return
+	if not _welcomed:
+		_welcomed=true
+		_last=now
+		code=""
+		if hosting:
+			if not _ally.invite(s):
+				stop("Lantern unavailable. Make a fresh invitation.")
+				return
+			linked=true
+			status="Lantern connected."
+	if now-_last>LOST_MS:
+		stop("Relay connection lost.")
+		return
+	_budget=minf(16.0,_budget+maxi(0,now-_budget_at)*0.045)
+	_budget_at=now
+	while route.pending()>0:
+		if _budget<1.0 or not _receive(route.read(),s):
+			stop("Invalid lantern data. Connection closed.")
+			return
+		_budget-=1.0
+		_last=now
+	if now<_next or not linked:return
+	_next=now+(80 if hosting else 45)
+	if now-_input_at>IDLE_MS:
+		_move=Vector2.ZERO
+		_attack=false
+		_mend=false
+	_serial+=1
+	if not route.write(_survey(s) if hosting else _command()):
+		stop("Relay is falling behind. Link closed safely.")
+		return
+	_sent=now
+
 func feed(move: Vector2, attack: bool, mend: bool) -> void:
 	if not linked or hosting or not active: return
 	_move = move.limit_length(1.0) if move.is_finite() else Vector2.ZERO
@@ -122,8 +192,22 @@ func _close_socket() -> void:
 	_next = 0
 	_sent = -1
 
-func stop(reason: String = "Disconnected.") -> void:
+# A peer can see an empty receive buffer before the OS reports the TCP
+# close. Queue a final fixed-width frame for the next poll. If the socket
+# has already gone away, normal error handling and the inactivity timer apply.
+func _goodbye() -> PackedByteArray:
+	var final := PackedByteArray()
+	final.resize(SURVEY if hosting else COMMAND)
+	final.encode_u32(0,GOODBYE)
+	final.encode_u32(4,_serial+1)
+	return final
+
+func stop(reason: String = "Disconnected.", notify_peer: bool=true) -> void:
+	if notify_peer and linked and _socket and _socket.get_status()==StreamPeerTCP.STATUS_CONNECTED:
+		_socket.put_partial_data(_goodbye())
 	if _ally and _ally.remote_control: _ally.stop()
+	if route: route.close()
+	route=null
 	if _server: _server.stop()
 	_server = null
 	_close_socket()
@@ -180,9 +264,12 @@ func poll(s: State, couch: Couch, paused: bool) -> void:
 			if _socket and (not private_ip(_socket.get_connected_host()) or (_socket.get_connected_host()=="127.0.0.1")!=(address=="127.0.0.1")):
 				_reject()
 				return
+	if route:
+		_through_relay(s,couch,now)
+		return
 	if not _socket: return
-	_socket.poll()
-	if now-_last>LOST_MS or _socket.get_status() in [StreamPeerTCP.STATUS_ERROR,StreamPeerTCP.STATUS_NONE]:
+	var socket_state:=_socket.poll()
+	if socket_state!=OK or now-_last>LOST_MS or _socket.get_status() in [StreamPeerTCP.STATUS_ERROR,StreamPeerTCP.STATUS_NONE]:
 		_reject()
 		return
 	if _socket.get_status()!=StreamPeerTCP.STATUS_CONNECTED: return
@@ -204,6 +291,9 @@ func poll(s: State, couch: Couch, paused: bool) -> void:
 			return
 		_budget -= 1.0
 		var result := _socket.get_partial_data(count)
+		if result[0]==OK and result[1].size()==count and linked and result[1].decode_u32(0)==GOODBYE and result[1].decode_u32(4)==_incoming+1:
+			stop("Your friend left the link.",false)
+			return
 		if result[0]!=OK or result[1].size()!=count or not _receive(result[1],s):
 			_reject()
 			return
@@ -244,8 +334,9 @@ func _receive(data: PackedByteArray,s: State) -> bool:
 	_incoming+=1
 	if hosting:
 		if not linked:
+			if route:return false
 			if data.decode_u32(8)!=int(code) or data.decode_u32(12)!=0 or not _ally.invite(s): return false
-			_server.stop()
+			if _server: _server.stop()
 			_server = null
 			linked = true
 			code = ""
@@ -269,7 +360,7 @@ func _receive(data: PackedByteArray,s: State) -> bool:
 	var cells := data.slice(20,101)
 	for value in cells:
 		if value>4: return false
-	radar = {"pilot":pilot,"spirit":spirit,"hp":int(data[9]),"paused":bool(data[8]),"threats":threats,"cooldown":int(data[11]),"cells":cells}
+	radar = {"armed":bool(data[101]),"pilot":pilot,"spirit":spirit,"hp":int(data[9]),"paused":bool(data[8]),"threats":threats,"cooldown":int(data[11]),"cells":cells}
 	linked = true
 	code = ""
 	status = "Host paused." if data[8] else ("Lantern connected." if data[101] else "Release controls to start.")

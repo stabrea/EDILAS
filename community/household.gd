@@ -4,6 +4,7 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Voices = preload("res://community/voices.gd")
 const Social = preload("res://community/social.gd")
+const Evenings = preload("res://community/hearth_evenings.gd")
 const Food = preload("res://journey/nutrition.gd")
 const KEY := "household_v1"
 const YEAR := 28
@@ -124,6 +125,8 @@ func panel(s: State,page: String) -> Dictionary:
 	var child := child_age(s,d)
 	var household := spouse!="" or friend!="" or child>0
 	var home := at_home(s)
+	if page=="evening":
+		return Evenings.panel(s,spouse)
 	if home and page=="adopt" and spouse!="" and child==0:
 		return _welcome(s,d,spouse)
 	if home and page=="friends" and friend=="":
@@ -164,6 +167,8 @@ func panel(s: State,page: String) -> Dictionary:
 		if household and (age(s)>=60 or s.ending!="") and d.legacy=="":
 			rows.append(_row(s,d,"album","Pass on the family album","Share your stories   ·   +10 friendship in Haven","book"))
 			rows.append(_row(s,d,"feast","Hold a homecoming feast","Open your table   ·   +5 tavern renown","feast"))
+		if spouse:
+			rows.append(Evenings.entry(s,spouse))
 		if household and d.last!=s.day:
 			rows.append(_row(s,d,"sit","Share a story","Time together   ·   +5 with your household","book"))
 			rows.append(_row(s,d,"meal","Cook breakfast","Spend 1 carrot   ·   +10 HP and +20 fullness","carrot"))
@@ -178,6 +183,8 @@ func panel(s: State,page: String) -> Dictionary:
 	return {"title":"By the hearth","body":line,"portrait":spouse if spouse else friend,"rows":rows}
 
 func act(s: State,id: String) -> String:
+	if id.begins_with("pair:"):
+		return Evenings.act(s,partner(s),id)
 	if not at_home(s) or id.count(":")!=2:
 		return ""
 	var cmd := id.get_slice(":",0)
@@ -258,6 +265,7 @@ func day(s: State) -> void:
 	if d.seen==s.day or (d.rev==0 and partner(s).is_empty()):
 		return
 	d.seen=s.day
+	Evenings.calendar(s,partner(s))
 	s.flags[KEY]=d
 	if s.day>YEAR and (s.day-1)%YEAR==0:
 		s.notify("Your birthday   ·   %d today. Meet at the hearth."%age(s))

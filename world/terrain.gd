@@ -5,6 +5,7 @@ extends RefCounted
 const VERSION := 1 # Archive envelope. New geography is opt-in per record.
 const SEEDED_SITES := 3
 const WILDS := 4
+const DISTRICTS := 5
 const Frontier = preload("res://world/frontier.gd")
 const SIDE := 16
 const CACHE_LIMIT := 100
@@ -54,11 +55,13 @@ var frontier: Frontier
 # holding a reference to any coordinate-specific discovery or live state.
 var _palette: Dictionary = {}
 
-func _init(world_seed: int, expanded: bool = true, seeded_sites: bool = false, wilds: bool = false) -> void:
+func _init(world_seed: int, expanded: bool = true, seeded_sites: bool = false, wilds: bool = false, districts: bool = false) -> void:
 	seed_value = world_seed
 	generation = WILDS if wilds else (SEEDED_SITES if seeded_sites else (2 if expanded else 1))
-	if expanded:
-		frontier = Frontier.new(world_seed,wilds)
+	if districts:
+		generation = DISTRICTS
+	if expanded or districts:
+		frontier = Frontier.new(world_seed,wilds or districts)
 	_noise.seed = world_seed & 0x7fffffff
 	_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	_noise.frequency = 0.058
@@ -139,6 +142,15 @@ static func town_position(world_seed: int, index: int, layout: int) -> Vector2i:
 	var banks := _site_roll(world_seed,origin,4817)
 	var south := optional != bool(banks & 1)
 	var roll := _site_roll(world_seed,Vector2i(index,region),6311)
+	if layout>=DISTRICTS:
+		# Eight columns per bank. The first seven rows belong to the story
+		# town and the next seven to the optional settlement. A different
+		# town can never inherit this address, even across nonadjacent seeds.
+		# Consecutive seeds use opposite column parities, while each name
+		# retains 112 possible sites across the two banks (formerly 85).
+		var column := 2*(roll%4)+((world_seed^index)&1)
+		var row := (roll>>8)%7 + (7 if optional else 0)
+		return origin + (Vector2i(column,5+row) if south else Vector2i(column-3,-4-row))
 	if south:
 		return origin + Vector2i(3 + roll%5,7 + (roll>>8)%7)
 	return origin + Vector2i(roll%5,-4 - (roll>>8)%10)
@@ -152,7 +164,12 @@ func _settlement(index: int, region: int) -> void:
 	var city := town_position(seed_value,index,generation)
 	_spur(city,true)
 	_poi("town%d" % index,"town",city,region,CITIES[index],true)
-	_lamp(city + Vector2i(2,2))
+	# Put the lamp opposite the incoming lane, never across the doorstep.
+	var east := generation>=DISTRICTS and _east_lane(city)
+	# Along a bend the opposite bank's lane can start three rows north
+	# of the road center. Keep the lamp behind that junction (seed 660).
+	var lamp_y := -1 if generation>=DISTRICTS and city.y<0 and city.y>=-5 else 2
+	_lamp(city + Vector2i(-2 if east else 2,lamp_y))
 
 func _pilgrimage() -> void:
 	_road()
@@ -289,9 +306,17 @@ func _lamp(p: Vector2i) -> void:
 	_solids[p] = true
 	_safe[p] = true
 
+func _east_lane(pos: Vector2i) -> bool:
+	var eastern_limit := 34*roundi(float(pos.x)/34.0)+6
+	return pos.x+3<=eastern_limit and _site_roll(seed_value,pos,251)%2==0
+
 func _spur(pos: Vector2i, building: bool = false) -> void:
 	var approach := pos + Vector2i.DOWN * (2 if building else 0)
 	var x := pos.x - 3 if building and pos.y > 0 else pos.x
+	if building and generation>=DISTRICTS:
+		# Approach the door via one of two town lanes. Keep the route west
+		# of Port Duskfall’s pier lamp and east of the preceding story gate.
+		x = pos.x+3 if _east_lane(pos) else pos.x-3
 	var start := Vector2i(x, _road_y.get(x, 0))
 	_lane(start, Vector2i(x,approach.y))
 	_lane(Vector2i(x,approach.y), approach)

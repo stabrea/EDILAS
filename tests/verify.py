@@ -39,13 +39,16 @@ CASES.append("tests/boot_splash_test")
 CASES += ["ui/creator_test","pilgrimage3d/ground_test","pilgrimage3d/fx_test","pilgrimage3d/dungeon_test"]
 CASES += ["pilgrimage3d/figure_test","pilgrimage3d/world_view_test"]
 CASES.append("pilgrimage3d/hero_test")
-CASES.append("tests/creator_path_test")
-CASES.append("tests/lazy_terrain_test")
+CASES += ["tests/creator_path_test", "tests/skylight_test", "tests/ground_surface_test", "tests/building_surface_test"]
+CASES += ["tests/lazy_terrain_test", "tests/briar_vote_test"]
+CASES += ["tests/hub_test", "tests/lantern_route_test", "tests/lantern_pad_test",
+          "tests/lantern_menu_test", "tests/transfer_history_test", "tests/commute_test",
+          "tests/evenings_test", "tests/age_face_test", "tests/district_layout_test", "tests/orbit_test"]
 CASES += ["tests/monster_finish_test","tests/blade_light_test"]
 CASES += ["tests/arena_finish_test","tests/equipment_finish_test","tests/strike_pose_test",
           "tests/field_stroke_test","tests/aftershock_test","tests/drape_test"]
 CASES += ["tests/enemy_grade_test","tests/skyline_power_test"]
-CASES.append("tests/preview_safety_test")
+CASES += ["tests/preview_safety_test","tests/companion_intent_test","tests/alien_pattern_test","tests/hearth_gift_test","tests/counter_view_test"]
 CASES.append("tests/tavern_life_test")
 CASES += ["tests/record_display_test","tests/shoal_test"]
 CASES += ["tests/appearance_test", "tests/nutrition_test", "tests/vitals_test",
@@ -53,7 +56,8 @@ CASES += ["tests/appearance_test", "tests/nutrition_test", "tests/vitals_test",
           "tests/frontier_test", "tests/resident_lore_test", "tests/arena3d_test"]
 CASES.append("tests/haven_readability_test")
 CASES.append("tests/exertion_test")
-CASES.append("tests/crossings_test")
+CASES += ["tests/crossings_test","tests/rainmarket_test","tests/rain_people_test","tests/rain_route_test",
+          "tests/portrait_test","tests/canopy_test","tests/guest_relief_test","tests/sign_test","tests/visitor_test"]
 CASES += ["tests/contact_test","tests/relay_board_test","tests/lan_test","tests/link_panel_test"]
 CASES += ["tests/party_test","tests/academy_art_test"]
 CASES += ["tests/bath_test","tests/clinic_art_test"]

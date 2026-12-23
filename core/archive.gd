@@ -2,6 +2,7 @@ extends RefCounted
 ## Explicit saves. No mutation of the running game on load and no object decoding.
 
 const State = preload("res://core/state.gd")
+const History = preload("res://sync/history.gd")
 const World = preload("res://world/world.gd")
 const Atlas = preload("res://world/terrain.gd")
 const Patterns = preload("res://arena/patterns.gd")
@@ -174,6 +175,13 @@ func write(s: State) -> bool:
 	if not _valid(data, s.slot):
 		error = "Invalid game state. Previous save retained."
 		return false
+	# Build a detached trail. The live state advances only after verification.
+	var trail: Array = []
+	if _strict and _budget>256 and _char_budget>8192:
+		trail = History.prepare(s,data)
+		if not trail.is_empty():
+			data.flags = data.flags.duplicate()
+			data.flags[History.FIELD] = trail
 	var format := FORMAT
 	if data.visited.size() >= COMPACT_AT:
 		var original := var_to_bytes(data.visited)
@@ -185,6 +193,11 @@ func write(s: State) -> bool:
 			data.visited = {"length":original.size(), "bytes":compressed}
 			format = COMPACT_FORMAT
 	var payload := var_to_bytes(data)
+	if not trail.is_empty() and payload.size()+HEADER+DIGEST>LIMIT:
+		# The optional history must never crowd out a valid expedition.
+		data.flags.erase(History.FIELD)
+		trail = []
+		payload = var_to_bytes(data)
 	if payload.is_empty() or payload.size() + HEADER + DIGEST > LIMIT:
 		error = "Save too large or invalid. Previous save retained."
 		return false
@@ -229,6 +242,8 @@ func write(s: State) -> bool:
 		return false
 	_verified[s.slot] = bytes.slice(-DIGEST)
 	s.set_meta(RECEIPT, [_directory, _verified[s.slot]])
+	if _strict:
+		s.set_meta(History.META,trail)
 	if OS.has_feature("web"):
 		warning = "Saved in this browser. Private browsing may discard progress." if OS.is_userfs_persistent() else "Session only. This browser cannot retain saves."
 	return true
@@ -307,6 +322,8 @@ func _hydrate(buf: PackedByteArray, slot: int) -> State:
 	if not _valid(decoded, slot):
 		return null
 	var candidate := State.new()
+	if _strict:
+		History.restore(candidate,decoded,buf.slice(-DIGEST))
 	for key: String in _types:
 		candidate.set(key, decoded[key])
 	candidate.set_meta(RECEIPT, [_directory, buf.slice(-DIGEST)])
@@ -362,7 +379,7 @@ func _valid(data: Dictionary, slot: int) -> bool:
 	if data.slot != slot or data.mode not in MODES or data.ending not in ENDINGS:
 		return false
 	var generation: Variant = data.flags.get("world_generation",1)
-	if generation is not int or generation not in [1,2,3,4]:
+	if generation is not int or generation not in [1,2,3,4,5]:
 		return false
 	if not preload("res://community/science.gd").valid(data.flags):
 		return false
@@ -370,6 +387,7 @@ func _valid(data: Dictionary, slot: int) -> bool:
 		return false
 	if not preload("res://story/covenant.gd").valid(data.flags):
 		return false
+	if not Crossings.RainRoute.valid(data.flags):return false
 	var sky: Variant = data.flags.get("sky_destination",0)
 	if sky is not int or sky not in [0,1,2]:
 		return false

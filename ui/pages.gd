@@ -2,6 +2,7 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Controls = preload("res://ui/controls.gd")
 const Archive = preload("res://core/archive.gd")
+const Transfer = preload("res://sync/transfer.gd")
 const LEVELS := ["Story","Normal","Hard"]
 const SCALES := [1.0,1.25,1.5,2.0]
 const Cloak = preload("res://actors/cloak.gd")
@@ -167,29 +168,45 @@ func make(s: State, page: String) -> Dictionary:
 				rows.append(r.row("back","Return"))
 		"transfer":
 			title = "Transfer records"
-			body = "Manual files only. No account or cloud sync. Imported records are separate branches and never replace your normal records. Close other game copies before exporting."
+			body = "Manual files only. Imports stay separate. Compare copies by their journey number."
+			var copies := {}
 			if OS.has_feature("mobile") and not OS.has_feature("android") and not OS.has_feature("web"):
 				body += "\n\nFile transfer is unavailable on this platform."
 			else:
 				rows.append(r.row("import_record","Import a record","Choose a record file." if OS.has_feature("android") or OS.has_feature("web") else "Choose an exported folder. Create a separate local branch.","book"))
 				for n: int in range(1,Archive.SLOT_COUNT+1):
 					if archive.occupied(n):
-						rows.append(r.row("export_record:%d" % n,"Export record %02d" % n,"Request a browser download." if OS.has_feature("web") else "Create a new document." if OS.has_feature("android") else "Choose a parent folder. A new export folder will be created.","save"))
+						var saved := archive.read_slot(n)
+						var trail := Transfer.History.get_trail(saved)
+						if not trail.is_empty():
+							copies[trail.back().journey] = [trail, "Record %02d" % n]
+						var info := Transfer.tag(trail)+" · Day %d · %s" % [saved.day,Archive.area_label(saved,false)] if saved else archive.error
+						rows.append(r.row("export_record:%d" % n,"Export record %02d" % n,info,"save"))
 			var folders := DirAccess.open("user://")
 			if folders:
-				folders.list_dir_begin()
-				var entry := folders.get_next()
-				while not entry.is_empty():
-					if folders.current_is_dir() and entry.begins_with("sync_branch_") and entry.is_valid_ascii_identifier():
+				for entry: String in folders.get_directories():
+					if entry.begins_with("sync_branch_") and entry.is_valid_ascii_identifier():
 						var branch_db := Archive.new(entry,true)
 						for branch_slot: int in range(1,Archive.SLOT_COUNT+1):
 							if branch_db.occupied(branch_slot):
-								var description := "Branch %s · Record %02d · %s" % [entry.trim_prefix("sync_branch_").left(8),branch_slot,branch_db.summary(branch_slot)]
-								rows.append(r.row("open_transfer:%s:%d" % [entry,branch_slot],"Open imported branch",description,"book"))
+								var saved := branch_db.read_slot(branch_slot)
+								var trail := Transfer.History.get_trail(saved)
+								var branch_name := "%s / %02d" % [entry.trim_prefix("sync_branch_").left(6).to_upper(),branch_slot]
+								var description := branch_db.error
+								if saved:
+									var chapter := "Ch. %d" % saved.chapter if saved.ending.is_empty() else saved.ending.capitalize()
+									description = "%s · Day %d · %s · %s" % [Transfer.tag(trail),saved.day,chapter,Archive.area_label(saved,false)]
+									if not branch_db.warning.is_empty():
+										description = "Recovered · "+description
+									if not trail.is_empty():
+										var key: String = trail.back().journey
+										if copies.has(key):
+											description += "\n"+Transfer.comparison(copies[key][0],trail,copies[key][1])
+										else:
+											copies[key] = [trail,"copy "+branch_name]
+								rows.append(r.row("open_transfer:%s:%d" % [entry,branch_slot],"Open copy "+branch_name,description,"book"))
 								if not OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("web"):
-									rows.append(r.row("export_branch:%s:%d" % [entry,branch_slot],"Export imported branch",description,"save"))
-					entry = folders.get_next()
-				folders.list_dir_end()
+									rows.append(r.row("export_branch:%s:%d" % [entry,branch_slot],"Export copy "+branch_name,"Create a new file.","save"))
 			rows.append(r.row("back","Return"))
 		"pause":
 			title = "Pilgrimage paused"
