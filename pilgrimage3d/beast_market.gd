@@ -36,7 +36,10 @@ var _ears: Array[Node3D] = []
 var _lids: Array[Node3D] = []
 var _arms: Array[Node3D] = []
 var _tail: Node3D
-var _fruit: Node3D
+var _fruit: MeshInstance3D
+const Family=preload("res://pilgrimage3d/briar_family.gd")
+var _family: Family
+var _opening := 0.0
 const Council=preload("res://community/briar_council.gd")
 var _sun: Node3D
 var _owlet: Node3D
@@ -105,17 +108,22 @@ func sync(s: State,reduced: bool) -> void:
 		_heads[i].rotation=Vector3(-.14+.058*cos(clock)+(.48*checking if i==0 else 0.0)*(1.0-interest),clampf(turn,-.8,.8)*interest+.114*sin(.73*clock),.052*cos(clock*.71))
 		_lids[i].visible=not reduced and fmod(t+i*1.28,4.17)>4.02
 		_ears[i].rotation.x=.041*sin(clock)+(.22 if i==0 else .15)*pow(maxf(0,sin(clock*1.76)),14)
+		_arms[i].rotation.y=0
 		_arms[i].rotation.x=-.18*checking if i==0 else -.16*sin(t*1.72) if i==1 else -.1-.19*sin(3.7*t)
-	_owlet.rotation.y=.31*sin(t*2.2)
+	_owlet.rotation=Vector3(0,.31*sin(t*2.2),0)
 	_owlet.position.y=1.085+.015*sin(t*3.1)
 	_sun.rotation.y=t*1.19
 	_sun.position=Vector3(-.446,1.94+.035*sin(2.35*t),.279)
 	var term:=Council.keeper(s)
+	var ready:=false
 	if term!="":
 		var receiver:=0 if term=="healing" else 2
 		var start:=_folk[1].transform*_sun.position
 		var finish:Vector3=POSTS[receiver]+Vector3(0,2.48+.055*sin(1.85*t),0)
+		if s.has_meta(Council.MOMENT):
+			_opening=float(s.get_meta(Council.MOMENT))+2.3
 		var u:=Council.flight(s,reduced)
+		ready=u>=1.0
 		var arc:=4*u*(1-u)
 		_sun.position=_folk[1].transform.affine_inverse()*(start.lerp(finish,u)+Vector3(0,1.12,.65)*arc)
 		_sun.rotation.y+=TAU*u
@@ -128,11 +136,64 @@ func sync(s: State,reduced: bool) -> void:
 	var arc := clampf((fmod(t,3.48)-.48)/.89,0,1)
 	var toss := arc*(1-arc)*4
 	_fruit.position=(_arms[2].transform*Vector3(.07,-.16,.40))+Y*(.117+.84*toss)+X*(.176*toss)
-	_fruit.rotation.z=arc*TAU
-	_swallows.visible=not reduced
+	_fruit.rotation=Vector3(0,0,arc*TAU)
+	if ready:
+		_market_day(term=="healing",7.28 if reduced else maxf(0,t-_opening),s.day)
+	elif _family:
+		_family.hide()
+		if term.is_empty():_opening=0
+		_fruit.mesh=_parts["Apple"]
+	_swallows.visible=not reduced and not ready
 	var glide := t*.66
 	_swallows.position=Vector3(cos(glide)*7.4,3.6+.25*sin(glide*3.1),sin(glide)*5.2-1.8)
 	_swallows.rotation=Vector3(0,atan2(-sin(glide)*7.4,cos(glide)*5.2),.32+.07*sin(glide*8.0))
+
+func _market_day(healing:bool,t:float,day:int) -> void:
+	if not _family:
+		_family=Family.new()
+		add_child(_family)
+		if not _parts.has("Dressings"):
+			# A folded linen packet with Jun's green cross on both visible faces.
+			_m.box(Vector3.ZERO,Vector3(.39,.207,.29),WHITE)
+			for size: Vector3 in [Vector3(.22,.01,.065),Vector3(.065,.01,.2)]:
+				_m.box(Y*.104,size,JADE)
+				_m.box(Z*.146,size,JADE,Vector3(PI*.5,0,0))
+			_m.rod(Vector3(-.146,.115,-.12),Vector3(-.146,.115,.12),.055,.055,"b2edd6")
+			_parts["Dressings"]=_m.finish()
+			_m.rod(-Y*.103,Y*.019,.18,.229,CEDAR,10)
+			_m.rod(-Y*.02,Y*.027,.233,.238,SUN,10)
+			_apple(Vector3(-.113,.084,0),.132,"f63c32")
+			_apple(Vector3(.116,.082,.015),.127,"fa6528")
+			_parts["OrchardPair"]=_m.finish()
+			_apple(Vector3(0,.12,0),.12,"ee4032")
+			_m.rod(-Z*.13,-Z*.056,.116,.116,WHITE)
+			_m.rod(-Z*.103,-Z*.084,.118,.118,JADE)
+			_parts["BoundWrist"]=_m.finish()
+	_family.show()
+	var giver:=0 if healing else 2
+	var phase:=fposmod(t,Family.PERIOD)
+	var serve:=smoothstep(4.5,5.94,phase)-smoothstep(7.4,8.7,phase)
+	_folk[giver].rotation.y=lerpf(BEARINGS[giver],.98 if healing else -1.24,serve)
+	_heads[giver].rotation.y=lerpf(_heads[giver].rotation.y,.26,serve)
+	_arms[giver].rotation.x=lerpf(-.21,-.035,serve)
+	var hand:=_folk[giver].transform*(_arms[giver].transform*Vector3(.07,-.16,.4)+Y*.15)
+	_family.visit(t,day,POSTS[giver],hand,_parts["Dressings" if healing else "OrchardPair"])
+	var work:=.5-.5*cos(t*2.42)
+	if healing:
+		# Foxglove checks each fruit with her freshly bandaged wrist.
+		_arms[2].rotation=Vector3(-.14-.65*work,-.7*work,0)
+		_heads[2].rotation.x=.34-.19*work
+		_fruit.mesh=_parts["BoundWrist"]
+		_fruit.transform=_arms[2].transform*Transform3D(Basis.IDENTITY,Vector3(.07,-.16,.4))
+	else:
+		# Jun offers the owlet a bite from Foxglove's first basket.
+		_arms[0].rotation=Vector3(-.1,-.35-.49*work,0)
+		_heads[0].rotation.x=.43
+		_owlet.rotation=Vector3(.32*work,1.1,.0)
+		_owlet.position.y=1.17-.064*work
+		_fruit.mesh=_parts["Apple"]
+		_fruit.rotation=Vector3.ZERO
+		_fruit.position=_folk[2].transform.affine_inverse()*(_folk[0].transform*(_arms[0].transform*Vector3(.07,-.16,.4)+Y*.112))
 
 func _dial(at:Vector3,r:float,w:float,tint:String,n:=36) -> void:
 	for i: int in n:
@@ -252,10 +313,10 @@ func _crown(p:Vector3,span:float,index:int) -> void:
 		var end:=trunk+(d*.68-Y*.16)*span
 		_m.rod(p+Y*span*.68,end,span*.112,span*.07,CEDAR)
 		var shade: String=["235d46","345d39","17614e","597937"][(index+j)%4]
-		_m.oval(end,Vector3(.67,.56,.67)*span,shade,6,3)
-		_m.oval(end+Y*span*.231,Vector3(.62,.458,.58)*span,Color(shade).lightened(.14).to_html(false),6,3)
+		_m.oval(end,Vector3(.67,.56,.67)*span,shade,5,3)
+		_m.oval(end+Y*span*.231,Vector3(.62,.458,.58)*span,Color(shade).lightened(.14).to_html(false),5,3)
 		_spray(end+Y*.61*span,span*.74,"85ab4f")
-	_m.oval(trunk+Y*.37*span,Vector3(.81,.53,.815)*span,"619449",8,4)
+	_m.oval(trunk+Y*.37*span,Vector3(.81,.53,.815)*span,"619449",7,4)
 
 func _garden() -> void:
 	_m.box(Vector3(0,-1.16,0),Vector3(46,.22,40),"155153")
@@ -329,7 +390,7 @@ func _roost(base:Vector3,index:int) -> void:
 		_m.box(base+d*1.23+Y*1.14,Vector3(.51,.972,.127),BARK,Vector3(0,a,0))
 		for side:int in [-1,1]:
 			_light.box(base+d*1.302+Y*1.15+d.cross(Y)*side*.105,Vector3(.169,.72,.031),"ffbf64",Vector3(0,a,0))
-		_m.rod(base+d*1.31,base+d*1.31+Y*2.12,.079,.063,BARK)
+		_m.rod(base+d*1.31,base+d*1.31+Y*2.12,.079,.063,BARK,5)
 	for j:int in 4:
 		var tone:=Color("29695b" if index%2 else "9b4749").lightened(j*.08)
 		var pos:=base+Y*(2.126+.309*j)
@@ -338,9 +399,9 @@ func _roost(base:Vector3,index:int) -> void:
 	_m.rod(base+Y*3.38,base+Y*4.01,.15,.02,SUN)
 
 func _apple(at:Vector3,r:float,tint:String) -> void:
-	_m.oval(at,Vector3(r,r*.918,r),tint,8,4)
-	_m.rod(at+Y*.72*r,at+(Y*1.37+X*.12)*r,r*.107,r*.073,BARK,5)
-	_m.oval(at+(X*.397+Y*1.147)*r,Vector3(.403,.099,.21)*r,"a7c85c",6,3,Vector3(.12,0,.48))
+	_m.oval(at,Vector3(r,r*.918,r),tint,7 if r<.16 else 8,4)
+	_m.rod(at+Y*.72*r,at+(Y*1.37+X*.12)*r,r*.107,r*.073,BARK,4)
+	_m.oval(at+(X*.397+Y*1.147)*r,Vector3(.403,.099,.21)*r,"a7c85c",5,3,Vector3(.12,0,.48))
 	_m.oval(at+Vector3(.44,.57,.564)*r,Vector3(.16,.177,.128)*r,"ffb979",5,3)
 
 func _stall(x:float,clinic:bool) -> void:

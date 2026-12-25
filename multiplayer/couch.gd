@@ -1,6 +1,9 @@
 extends RefCounted
 ## A second, local hand guides a lantern spirit. Inventory, transport, menus
 ## and record ownership remain with the pilgrim. Only normal combat resolves loot.
+const Result = preload("res://multiplayer/lantern_result.gd")
+var cast_result := Result.new()
+var mend_result := Result.new()
 const State = preload("res://core/state.gd")
 const Controls = preload("res://ui/controls.gd")
 const Space = preload("res://combat/space.gd")
@@ -120,6 +123,8 @@ func stop() -> void:
 	_avatar = null
 
 func release() -> void:
+	cast_result.record(0,Result.NONE)
+	mend_result.record(0,Result.NONE)
 	_keys.clear()
 	_pad = -1
 	_axis = Vector2.ZERO
@@ -166,7 +171,14 @@ func input(event: InputEvent, paused: bool) -> bool:
 	return true
 
 func _recall(s: State) -> void:
+	# Cancel movement and pending casts. A guest may still be holding a
+	# button when the next packet arrives in the new room. Require a
+	# release before that same button can trigger a second action.
+	var held_cast := remote_control and _shot
+	var held_mend := remote_control and _mend
 	release()
+	_shot = held_cast
+	_mend = held_mend
 	_room = _location(s)
 	pos = s.pos
 	for side: Vector2 in [Vector2(0.76,-0.76),Vector2(-0.76,0.76),Vector2(0.76,0.76),Vector2(-0.76,-0.76)]:
@@ -178,36 +190,75 @@ func _recall(s: State) -> void:
 static func _location(s: State) -> String:
 	return "%s/%s/%d"%[s.mode,s.place,s.floor_no]
 
-func _eligible(s: State, mob: Dictionary) -> bool:
-	return mob.hp>0 and mob.active and not mob.get("fleeing",false) and pos.distance_squared_to(mob.p)<=RANGE*RANGE and Space.visible(s,pos,mob.p) and not Ward.protected_at(s,mob.p)
+func _cast_block(s: State, mob: Dictionary) -> int:
+	if mob.hp<=0 or not mob.active or mob.get("fleeing",false) or pos.distance_squared_to(mob.p)>RANGE*RANGE:
+		return Result.EMPTY
+	if Ward.protected_at(s,mob.p): return Result.SAFE
+	if not Space.visible(s,pos,mob.p): return Result.COVER
+	return Result.NONE
 
 func _attack(s: State) -> void:
+	if s.mode=="room" or Ward.protected_at(s,pos) or Ward.protected_at(s,s.pos):
+		if _tap: cast_result.record(s.elapsed,Result.SAFE)
+		return
 	var best := RANGE+0.01
+	var reason := Result.EMPTY
 	for mob: Dictionary in s.battle.mobs:
-		if not _eligible(s,mob): continue
+		var denied := _cast_block(s,mob)
+		if denied!=Result.NONE:
+			if denied!=Result.EMPTY: reason = denied
+			continue
 		var distance := pos.distance_to(mob.p)
 		if distance>=best: continue
 		best = distance
 		_target = mob.id
 		facing = pos.direction_to(mob.p)
-	if _target.is_empty(): return
+	if _target.is_empty():
+		if _tap: cast_result.record(s.elapsed,reason)
+		return
+	cast_result.record(s.elapsed,Result.CHARGING,0.0,_target)
 	_wind = WINDUP
 	_cast_at = s.elapsed+WINDUP+RECOVERY
 
 func _strike(s: State) -> void:
 	var target := _target
 	_target = ""
-	if Ward.protected_at(s,pos) or Ward.protected_at(s,s.pos): return
+	if Ward.protected_at(s,pos) or Ward.protected_at(s,s.pos):
+		cast_result.record(s.elapsed,Result.SAFE)
+		return
 	for mob: Dictionary in s.battle.mobs:
-		if mob.id != target or not _eligible(s,mob): continue
+		if mob.id != target or _cast_block(s,mob)!=Result.NONE: continue
 		var damage := 5+mini(22,int(s.level*0.55))
 		mob.hp -= damage
+		cast_result.record(s.elapsed,Result.HIT,damage,target)
 		mob.hurt = 0.14
 		FX.add(s,"bolt",pos,mob.p,FX.ICE,0.18)
 		FX.add(s,"spark",mob.p,mob.p,FX.ICE,0.18)
 		FX.text(s,mob.p,str(damage),FX.ICE)
 		s.sound("cast")
 		return
+	cast_result.record(s.elapsed,Result.MISSED)
+
+func _try_mend(s: State) -> bool:
+	if s.elapsed<_mend_at:
+		mend_result.record(s.elapsed,Result.RESTING)
+	elif s.hp>=s.max_hp:
+		mend_result.record(s.elapsed,Result.FULL)
+	elif pos.distance_to(s.pos)>2.5:
+		mend_result.record(s.elapsed,Result.FAR)
+	elif not Space.visible(s,pos,s.pos):
+		mend_result.record(s.elapsed,Result.BLOCKED)
+	else:
+		var amount := minf(7.0,s.max_hp-s.hp)
+		s.hp += amount
+		_mend_at = s.elapsed+MEND_DELAY
+		mend_result.record(s.elapsed,Result.HEALED,amount)
+		_flash = 0.4
+		FX.text(s,s.pos,"+%d"%ceili(amount),FX.ROOT)
+		FX.add(s,"bolt",pos,s.pos,FX.ROOT,0.30)
+		s.sound("cast")
+		return true
+	return false
 
 func step(s: State, field: Node2D, dt: float) -> void:
 	if not enabled: return
@@ -240,18 +291,14 @@ func step(s: State, field: Node2D, dt: float) -> void:
 	_moving = pos.distance_squared_to(start)>0.000001
 	_flash = maxf(0,_flash-dt)
 	if _wind>0:
+		if _heal: mend_result.record(s.elapsed,Result.CASTING)
 		_wind = maxf(0.0,_wind-dt)
 		if _wind==0: _strike(s)
-	elif _heal and s.elapsed>=_mend_at and s.hp<s.max_hp and pos.distance_to(s.pos)<=2.5 and Space.visible(s,pos,s.pos):
-		var amount := minf(7.0,s.max_hp-s.hp)
-		s.hp += amount
-		_mend_at = s.elapsed+MEND_DELAY
-		_flash = 0.4
-		FX.text(s,s.pos,"+%d"%ceili(amount),FX.ROOT)
-		FX.add(s,"bolt",pos,s.pos,FX.ROOT,0.30)
-		s.sound("cast")
-	elif (_tap or _shot or _keys.get(KEY_COMMA,false)) and s.elapsed>=_cast_at and s.mode!="room" and not Ward.protected_at(s,pos) and not Ward.protected_at(s,s.pos):
-		_attack(s)
+	elif _heal and _try_mend(s):
+		if _tap: cast_result.record(s.elapsed,Result.MENDING)
+	elif _tap or _shot or _keys.get(KEY_COMMA,false):
+		if s.elapsed>=_cast_at: _attack(s)
+		elif _tap: cast_result.record(s.elapsed,Result.RECOVERING)
 	_tap = false
 	_heal = false
 

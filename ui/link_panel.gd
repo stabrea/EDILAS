@@ -55,6 +55,11 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	resized.connect(_place)
 
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT,NOTIFICATION_WM_WINDOW_FOCUS_IN] and _link is Link:
+		_link.guest_focus(what==NOTIFICATION_WM_WINDOW_FOCUS_IN)
+		if is_instance_valid(pad): refresh()
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size),Color("#020811a8"))
 
@@ -124,6 +129,9 @@ func touch_buttons() -> int:
 func release_touch() -> void:
 	if is_instance_valid(pad): pad.release_all()
 
+func _sync_pad() -> void:
+	pad.sync(_link.radar,_link is Link and _link.stalled,_link is Link and _link.release_required)
+
 func refresh() -> void:
 	if not visible or not is_instance_valid(_link): return
 	var state := _state()
@@ -136,7 +144,7 @@ func refresh() -> void:
 		notice.text = _status
 		notice.visible = not _status.is_empty()
 	if is_instance_valid(pad):
-		pad.sync(_link.radar)
+		_sync_pad()
 
 func close() -> void:
 	_clear()
@@ -286,7 +294,7 @@ func _guest(column: VBoxContainer) -> void:
 	column.add_child(pad)
 	radar = pad.radar
 	pad.radar.configure(_controls.reduced if _controls else false,_controls.high_contrast if _controls else false,_scale)
-	pad.sync(_link.radar)
+	_sync_pad()
 	_place()
 	_place.call_deferred()
 	_focus_after.call_deferred(back,_focus_serial)

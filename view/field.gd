@@ -11,6 +11,7 @@ const Motion = preload("res://view/motion.gd")
 const Air = preload("res://view/air.gd")
 const Entry = Grid.Entry
 const Nodes = preload("res://journey/nodes.gd")
+const Water = preload("res://journey/swimming.gd")
 const WorldView = preload("res://pilgrimage3d/world_view.gd")
 var use_3d := DisplayServer.get_name() != "headless"
 var _scene: WorldView
@@ -21,6 +22,7 @@ const GOLD := Color("ffde85")
 const CLEAR := Color("82ffcd")
 const BLOCKED := Color("ff8a70")
 
+var marker_exclusions: Array[Rect2] = []
 var _world: RefCounted
 var _actors: RefCounted
 var _combat: RefCounted
@@ -34,6 +36,10 @@ var _motion := Motion.new()
 var _ground := Ground.new()
 var _s: State
 var _target: Dictionary
+var _destination: Dictionary = {}
+var _guidance := true
+var _label_scale := 1.0
+var _waypoint := preload("res://view/waypoint.gd").new()
 var _build: String
 var _cursor: Vector2i
 var _valid: bool
@@ -142,6 +148,12 @@ func bind(world: RefCounted, actors: RefCounted, combat: RefCounted, craft: RefC
 	_puzzle = puzzle
 	_cache_collected = cache_collected
 
+# Use the same destination as the HUD, including pins and interior exits.
+func set_guidance(destination: Dictionary, free: bool, text_scale: float = 1.0) -> void:
+	_destination = destination if free else {}
+	_guidance = free
+	_label_scale = text_scale
+
 func refresh(s: State, target: Dictionary, build: String, cursor: Vector2i, valid: bool, reduced: bool) -> void:
 	_s = s
 	_target = target
@@ -222,6 +234,32 @@ func direction(screen_vec: Vector2) -> Vector2:
 		return _scene.direction(screen_vec)
 	return _grid.direction(screen_vec)
 
+func _selection_visible() -> bool:
+	return _guidance and _build.is_empty() and _target.has("p") and not (
+		_target.get("id") == "fish" and Water.active(_s))
+
+func _marker_layout() -> Dictionary:
+	if not _guidance or not _build.is_empty() or not _s or _s.mode == "arena":
+		return {}
+	var selected := interaction_point(_target) if _selection_visible() else Vector2.INF
+	if not _destination.has("p"):
+		return {"selected":selected} if selected.is_finite() else {}
+	var foot := interaction_point(_destination)
+	var well: bool = _destination.id == "well"
+	var rise := (50.0 if well else 35.0) * _grid.zoom
+	if use_3d and is_instance_valid(_scene):
+		var crown := _scene.project(_scene.interaction(_destination),2.35 if well else 1.65)
+		rise = foot.y-crown.y
+	return _waypoint.layout(_destination,foot,rise,selected,project(_s.pos),get_viewport_rect(),_label_scale,marker_exclusions)
+
+func _draw_markers() -> void:
+	var marks := _marker_layout()
+	if marks.is_empty():
+		return
+	draw_set_transform(Vector2.ZERO,0,Vector2.ONE/scale)
+	_waypoint.paint(self,marks)
+	draw_set_transform(Vector2.ZERO,0,Vector2.ONE)
+
 func _draw() -> void:
 	if not _s or _s.mode == "arena":
 		return
@@ -239,7 +277,7 @@ func _draw() -> void:
 	if _build != "":
 		_build_preview()
 	for e in _visible_rows:
-		if e.kind == Entry.Kind.HERO and _build == "" and _target.has("p") and _close_focus():
+		if e.kind == Entry.Kind.HERO and _selection_visible() and _close_focus():
 			_focus()
 		match e.kind:
 			Entry.Kind.PROP: _prop(e)
@@ -258,8 +296,9 @@ func _draw() -> void:
 	_air.weather(self, _s, _grid)
 	_berry_drop()
 	angling.paint(self,_grid,_hero,_air.quiet)
-	if _build == "" and _target.has("p") and not _close_focus():
+	if _selection_visible() and not _close_focus():
 		_focus()
+	_draw_markers()
 	# Danger cues are always brighter than darkness, fog and roofs.
 	_combat.render_fx(self, _s, _grid.to_canvas)
 
@@ -372,8 +411,8 @@ func _atmosphere() -> void:
 			_air.glow(self, e.foot, Vector2(88, 52), Color(Air.LANTERN, 0.07 + 0.30 * _air.night))
 		elif e.id in BUILDINGS:
 			_air.glow(self, e.foot + Vector2(-46, 25), Vector2(104, 64), Color(Air.LANTERN, 0.10 + 0.23 * _air.night))
-	if _target.has("p") and _build == "":
-		_air.glow(self, _interaction_base(), Vector2(39, 21), Color(GOLD, 0.33))
+	if _selection_visible():
+		_air.glow(self, _interaction_base(), Vector2(39, 21), Color(CLEAR, 0.33))
 
 func _cut(p: Vector2, radius: float, height: float) -> float:
 	var alpha := 1.0
@@ -565,12 +604,12 @@ func _focus() -> void:
 	# Four short corner marks keep interaction targets readable without
 	# permanently floating a name label over every potential target.
 	var p := _interaction_base()
-	var ring := _outline(p, 0.67 + 0.025 * sin(_air.time * 3.0))
+	var ring := _outline(p, 0.67 if _air.quiet else 0.67 + 0.025 * sin(_air.time * 3.0))
 	for i in 4:
 		var q := ring[i]
 		var arc := PackedVector2Array([q.lerp(ring[(i + 3) % 4], 0.28), q, q.lerp(ring[i+1], 0.28)])
 		draw_polyline(arc, DUSK, 3.0)
-		draw_polyline(arc, GOLD, 1.35)
+		draw_polyline(arc, CLEAR, 1.35)
 
 func _build_preview() -> void:
 	var tint := CLEAR if _valid else BLOCKED

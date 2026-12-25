@@ -31,6 +31,17 @@ var ambient := 0.6
 var assists := false
 var path := "user://pilgrimage.cfg"
 var awaiting_release := false
+# Mouse polling also reports the first touch finger. Only physical buttons
+# that started in gameplay (after GUI routing) may own a combat command.
+var _primary := false
+var _secondary := false
+
+func pointer(event: InputEventMouseButton) -> void:
+	if event.device == InputEvent.DEVICE_ID_EMULATION or (event.pressed and awaiting_release):
+		return
+	if event.button_index==MOUSE_BUTTON_LEFT:_primary=event.pressed and not event.canceled
+	if event.button_index==MOUSE_BUTTON_RIGHT:_secondary=event.pressed and not event.canceled
+
 var gamepad := false
 var touch := false
 var compact_touch := false
@@ -53,10 +64,9 @@ func names() -> Dictionary:
 			"dodge":"Roll","switch":"Swap","imprint":"Mark","pause":"Pause","inventory":"Bag",
 			"gear":"Gear","craft":"Craft","build":"Build","map":"Map","journal":"Journal",
 			"mark":"Mark menu","settlement":"Pause > Settlement","quick":"Pause > Save game"},true)
-		if compact_touch:
-			for a: String in ["inventory","gear","craft","build","map","journal","mark","settlement"]:
-				var label: String = {"inventory":"Inventory", "gear":"Gear", "craft":"Craft", "build":"Build", "map":"Surveyed map", "journal":"Journal", "mark":"Mark", "settlement":"Settlement"}[a]
-				names_map[a] = "Pause > Your life here > " + label
+		for a: String in ["inventory","gear","craft","build","map","journal","mark","settlement"]:
+			var label: String = {"inventory":"Inventory", "gear":"Gear", "craft":"Craft", "build":"Build", "map":"Surveyed map", "journal":"Journal", "mark":"Mark", "settlement":"Settlement"}[a]
+			names_map[a] = "Pause > Your life here > " + label
 	return names_map
 
 func load_config(mobile: bool = false) -> void:
@@ -125,6 +135,8 @@ func bind() -> void:
 			InputMap.action_add_event(id,arrow)
 
 func lock() -> void:
+	_primary=false
+	_secondary=false
 	awaiting_release = true
 
 func held(id: String) -> bool:
@@ -136,15 +148,15 @@ func motion() -> Vector2:
 func neutral() -> bool:
 	if motion().length_squared() > 0.0 or held("attack") or held("guard") or held("interact"):
 		return false
-	return not (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT))
+	return not (_primary or _secondary)
 
 func read(move: Vector2, aim: Vector2, mouse: bool) -> Dictionary:
 	if awaiting_release:
 		awaiting_release = not neutral()
 		return {"move":Vector2.ZERO,"aim":Vector2.ZERO,"attack":false,"guard":false,"heavy":false,"switch":false,"dodge":false,"imprint":false,"jump":false}
-	var click := mouse and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var click := mouse and _primary
 	var command := {"move":move, "aim":aim if click else Vector2.ZERO, "attack":held("attack") or click,
-		"guard":held("guard") or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)}
+		"guard":held("guard") or _secondary}
 	for a: String in ["heavy","dodge","switch","imprint","up"]:
 		command["jump" if a == "up" else a] = Input.is_action_just_pressed("ed_" + a)
 	return command

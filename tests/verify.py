@@ -56,6 +56,7 @@ CASES += ["tests/appearance_test", "tests/nutrition_test", "tests/vitals_test",
           "tests/frontier_test", "tests/resident_lore_test", "tests/arena3d_test"]
 CASES.append("tests/haven_readability_test")
 CASES.append("tests/exertion_test")
+CASES += ["tests/hearth_return_test","tests/briar_life_test","tests/lantern_jitter_test","tests/record_review_test"]
 CASES += ["tests/crossings_test","tests/rainmarket_test","tests/rain_people_test","tests/rain_route_test",
           "tests/portrait_test","tests/canopy_test","tests/guest_relief_test","tests/sign_test","tests/visitor_test"]
 CASES += ["tests/contact_test","tests/relay_board_test","tests/lan_test","tests/link_panel_test"]
@@ -71,6 +72,11 @@ CASES += ["tests/homelife_test","tests/seeded_towns_test","tests/attunement_test
 CASES += ["tests/building_details_test","tests/relief_test","tests/village_work_test",
           "tests/mine_art_test","tests/haul_test","tests/tavern_stories_test",
           "tests/pack_design_test","tests/kitchen_visual_test","tests/biome_life_test"]
+
+CASES += ["tests/guest_actions_test","tests/tavern_shift_test","tests/moon_walk_test","tests/import_continue_test"]
+
+CASES += ["tests/joystick_isolation_test", "tests/onboarding_use_test",
+          "tests/touch_priority_layout_test", "tests/objective_priority_test", "tests/well_beacon_test"]
 
 def ignore(directory, names):
     return [name for name in names if name in IGNORED or (Path(directory)/name).is_symlink()
@@ -123,7 +129,7 @@ def main():
         used_logs=set()
         def add(path,extra=(),suffix="",require=""):
             cmd=pre+["--script","res://"+path+".gd"]
-            if path in ["tests/play_window","tests/stale_hint_test","tests/mine_station_input_test","tests/transfer_ui_test","tests/access","tests/touch_game_test","tests/audio_sliders_test","tests/touch_build_undo_test","journey/test_input","community/test_keys","community/service_group_keys_test","tests/shadow_research_checkpoint_test","depths/test_ui","cartography/test_game"]:
+            if path in ["tests/onboarding_use_test","tests/joystick_isolation_test","tests/play_window","tests/stale_hint_test","tests/mine_station_input_test","tests/transfer_ui_test","tests/access","tests/touch_game_test","tests/audio_sliders_test","tests/touch_build_undo_test","journey/test_input","community/test_keys","community/service_group_keys_test","tests/shadow_research_checkpoint_test","depths/test_ui","cartography/test_game"]:
                 cmd[1:1]=["--fixed-fps","60"]
             if extra:
                 cmd += ["--"]+[str(a) for a in extra]

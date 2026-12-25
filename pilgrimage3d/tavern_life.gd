@@ -3,15 +3,20 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Seats = preload("res://view/habitation.gd")
 const Grid = preload("res://view/grid.gd")
+const Shift = preload("res://pilgrimage3d/tavern_shift.gd")
 const CHAIR := Vector2(0,0.64)
 const SPEED := 2.45
 const SETTLE := 0.38
+var _shift := Shift.new()
+var _record := 0
 var _visits: Dictionary = {}
 var _last := -1.0
 var _dt := 0.0
 var _first := true
 
 func reset() -> void:
+	_record = 0
+	_shift = Shift.new()
 	_visits.clear()
 	_last = -1.0
 
@@ -21,15 +26,20 @@ func advance(clock: float, quiet: bool) -> float:
 	_last = clock
 	return _dt
 
-func draw(field: Node2D, s: State, quiet: bool, person: Callable) -> void:
+func draw(field: Node2D, s: State, quiet: bool, person: Callable, bodies: Dictionary) -> void:
+	if _first or _record!=s.get_instance_id():
+		_record = s.get_instance_id()
+		_visits.clear()
+		_shift = Shift.new()
 	var entries: Array[Grid.Entry] = []
 	Seats.append_inn(s,field._grid,entries)
 	var tables := {}
+	var staff := ""
 	for guest: Grid.Entry in entries:
 		if guest.id.begins_with("patron") or guest.id=="wanderer":
 			tables[guest.cell.x] = guest.id
 		else:
-			person.call(s,guest.id,guest.id,Vector2(guest.cell))
+			staff = guest.id
 	var meals := {}
 	for slot: int in field._diners:
 		var meal: Dictionary = field._diners[slot]
@@ -50,6 +60,7 @@ func draw(field: Node2D, s: State, quiet: bool, person: Callable) -> void:
 			visit = _arrival(x,_first or meals.has(id) or id=="wanderer")
 			_visits[id] = visit
 		var meal: Dictionary = meals.get(id,{})
+		visit.dining = not meal.is_empty()
 		if quiet: visit.step = visit.end
 		if visit.step<visit.end:
 			visit.step = minf(visit.end,visit.step+_dt)
@@ -81,6 +92,8 @@ func draw(field: Node2D, s: State, quiet: bool, person: Callable) -> void:
 			_visits.erase(id)
 		else:
 			_walk(s,id,visit,person)
+
+	_shift.draw(s,staff,tables,_visits,_dt,quiet,person,bodies)
 
 # Follow the center aisle, then turn along the back of the chairs. Keep feet
 # out of the solid lamps at (+/-2,4), the tables and the bar.

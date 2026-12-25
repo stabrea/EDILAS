@@ -173,7 +173,11 @@ func make(s: State, page: String) -> Dictionary:
 			if OS.has_feature("mobile") and not OS.has_feature("android") and not OS.has_feature("web"):
 				body += "\n\nFile transfer is unavailable on this platform."
 			else:
-				rows.append(r.row("import_record","Import a record","Choose a record file." if OS.has_feature("android") or OS.has_feature("web") else "Choose an exported folder. Create a separate local branch.","book"))
+				if not OS.has_feature("mobile") and not OS.has_feature("web"):
+					rows.append(r.row("single_file","Import a save file","Compare a .edilas file from your phone or computer.","book"))
+					rows.append(r.row("import_record","Import an exported folder","Use a folder containing pilgrimage.edilas.","book"))
+				else:
+					rows.append(r.row("import_record","Import a record","Choose a record file.","book"))
 				for n: int in range(1,Archive.SLOT_COUNT+1):
 					if archive.occupied(n):
 						var saved := archive.read_slot(n)

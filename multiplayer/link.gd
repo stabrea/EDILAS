@@ -3,6 +3,7 @@ extends RefCounted
 ## untrusted networks. Guests send only a steering vector and two buttons after joining.
 const State = preload("res://core/state.gd")
 const Couch = preload("res://multiplayer/couch.gd")
+const Result = preload("res://multiplayer/lantern_result.gd")
 const Route = preload("res://multiplayer/lantern_route.gd")
 var route: Route
 const PORT := 49736
@@ -22,6 +23,11 @@ var address := ""
 var code := ""
 var status := ""
 var radar := {}
+# Local guest state only. Keep the last validated survey intact during a gap.
+var stalled := false
+var release_required := false
+var _neutral := false
+var _guest_focused := true
 var _socket: StreamPeerTCP
 var _server: TCPServer
 var _ally: Couch
@@ -162,7 +168,7 @@ func _through_relay(s: State, couch: Couch, now: int) -> void:
 			return
 		_budget-=1.0
 		_last=now
-	if now<_next or not linked:return
+	if now<_next or not linked or _wait_for_release(now):return
 	_next=now+(80 if hosting else 45)
 	if now-_input_at>IDLE_MS:
 		_move=Vector2.ZERO
@@ -174,8 +180,42 @@ func _through_relay(s: State, couch: Couch, now: int) -> void:
 		return
 	_sent=now
 
+func _lock_controls() -> void:
+	release_required = true
+	_neutral = false
+	_move = Vector2.ZERO
+	_attack = false
+	_mend = false
+	_input_at = -1
+
+func guest_focus(focused: bool) -> void:
+	if hosting or not active: return
+	_guest_focused = focused
+	if not linked: return
+	if not focused: _lock_controls()
+	_guest_status()
+
+func _wait_for_release(now: int) -> bool:
+	# A neutral command arms an unpaused host. Wait for an actual release,
+	# retaining a slow neutral heartbeat on a long hold. A stall always
+	# sends neutral at normal cadence, even if a key is still down.
+	return not hosting and linked and release_required and not _neutral and not stalled \
+		and not radar.armed and _sent>=0 and now-_sent<1000
+
+func _guest_status() -> void:
+	if stalled: status = "Signal stalled. Waiting for host…"
+	elif radar.paused: status = "Host paused."
+	elif not _guest_focused: status = "Return to the game to resume."
+	elif release_required or not radar.armed: status = "Release controls to start."
+	else: status = "Lantern connected."
+
 func feed(move: Vector2, attack: bool, mend: bool) -> void:
 	if not linked or hosting or not active: return
+	if not _guest_focused or stalled or radar.paused: return
+	if release_required:
+		_neutral = move.is_zero_approx() and not attack and not mend
+		return
+	if not radar.armed: return
 	_move = move.limit_length(1.0) if move.is_finite() else Vector2.ZERO
 	_attack = _attack or attack
 	_mend = _mend or mend
@@ -225,6 +265,10 @@ func stop(reason: String = "Disconnected.", notify_peer: bool=true) -> void:
 	_mend = false
 	_move = Vector2.ZERO
 	_input_at = -1
+	stalled = false
+	release_required = false
+	_neutral = false
+	_guest_focused = true
 	_stamp = ""
 	radar = {}
 	status = reason
@@ -243,6 +287,12 @@ func _reject() -> void:
 func poll(s: State, couch: Couch, paused: bool) -> void:
 	if not active: return
 	var now := Time.get_ticks_msec()
+	# Detect the gap before draining either transport. A burst of queued
+	# surveys must not revive a touch or a pending cast from before it.
+	if linked and not hosting and not stalled and now-_last>IDLE_MS:
+		_lock_controls()
+		stalled = true
+		_guest_status()
 	if hosting:
 		if not s or s.get_instance_id()!=_owner or couch!=_ally or (linked and not _ally.remote_control):
 			stop("Record changed. Invite closed.")
@@ -299,7 +349,7 @@ func poll(s: State, couch: Couch, paused: bool) -> void:
 			return
 		_last = now
 		available -= count
-	if now<_next or (hosting and not linked) or (not hosting and not linked and _sent>=0): return
+	if now<_next or (hosting and not linked) or (not hosting and not linked and _sent>=0) or _wait_for_release(now): return
 	_next = now+(80 if hosting else 45)
 	if now-_input_at>IDLE_MS:
 		_move = Vector2.ZERO
@@ -324,6 +374,10 @@ func _command() -> PackedByteArray:
 		data.encode_s8(12,roundi(100.0*_move.x))
 		data.encode_s8(13,roundi(100.0*_move.y))
 		data[14] = int(_attack)+2*int(_mend)
+		if release_required and _neutral and not stalled and not radar.paused:
+			release_required = false
+			_neutral = false
+			_guest_status()
 	_attack = false
 	_mend = false
 	return data
@@ -360,10 +414,18 @@ func _receive(data: PackedByteArray,s: State) -> bool:
 	var cells := data.slice(20,101)
 	for value in cells:
 		if value>4: return false
+	if not linked or data[8] or (not data[101] and radar.armed):
+		_lock_controls()
+	stalled = false
 	radar = {"armed":bool(data[101]),"pilot":pilot,"spirit":spirit,"hp":int(data[9]),"paused":bool(data[8]),"threats":threats,"cooldown":int(data[11]),"cells":cells}
+	if not data[8] and data[101] and data.decode_u16(102)==Result.TAG:
+		radar.mend = Result.read(data,Result.MEND)
+		radar.cast = Result.read(data,Result.CAST)
+		if data[Result.SLOT]>0 and data[Result.SLOT]<=threats.size() and not radar.cast.is_empty():
+			radar.cast.slot = data[Result.SLOT]-1
 	linked = true
 	code = ""
-	status = "Host paused." if data[8] else ("Lantern connected." if data[101] else "Release controls to start.")
+	_guest_status()
 	return true
 
 static func _point(data: PackedByteArray,i: int) -> Vector2:
@@ -383,6 +445,10 @@ func _survey(s: State) -> PackedByteArray:
 	out[9] = clampi(roundi(100.0*s.hp/maxf(1.0,s.max_hp)),0,100)
 	out[11] = clampi(ceili(_ally._mend_at-s.elapsed),0,12)
 	if _suspended: return out
+	# Optional outcomes use only the old gap between the arm flag and threats.
+	out.encode_u16(102,Result.TAG)
+	_ally.mend_result.write(out,Result.MEND,s.elapsed)
+	_ally.cast_result.write(out,Result.CAST,s.elapsed)
 	var origin := Vector2i(s.pos.round())
 	_place(out,12,s.pos-Vector2(origin))
 	var local := _ally.pos-Vector2(origin)
@@ -401,4 +467,6 @@ func _survey(s: State) -> PackedByteArray:
 		if mob.hp<=0 or not mob.active or mob.get("fleeing",false) or s.pos.distance_to(mob.p)>5.0: continue
 		_place(out,115+4*out[10],mob.p-Vector2(origin))
 		out[10]+=1
+		if out[Result.CAST] in [Result.CHARGING,Result.HIT] and mob.get("id","")==_ally.cast_result.target:
+			out[Result.SLOT] = out[10]
 	return out

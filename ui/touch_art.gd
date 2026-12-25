@@ -42,14 +42,12 @@ func key(c: Control, id: String, text: String, rect: Rect2, style: Dictionary, p
 	var shadow := Color(INK,label.a*0.88)
 	var edge: Color = gold if pressed or prime else Color("#c0d7d4",0.83*label.a)
 	var fill: Color = style.fill
-	if not pressed and not contrast:
-		fill.a = minf(0.52,fill.a*1.54)
 	c.draw_circle(center,radius,fill,true,-1.0,true)
 	c.draw_arc(center,radius,0,TAU,36,shadow,style.outline_width+2.4,true)
 	c.draw_arc(center,radius,0,TAU,36,edge,style.outline_width,true)
 	if prime:
 		c.draw_arc(center,radius-4.0,-2.25,-0.89,12,gold,1.55,true)
-	var glyph: String = "return" if text=="Undo" else GLYPHS[id]
+	var glyph: String = "return" if text in ["Undo","Back"] else GLYPHS[id]
 	if id=="attack" and weapon in ["sword","dagger","bow","spear","staff","hammer","axe"]:
 		glyph = weapon
 	elif id=="interact":

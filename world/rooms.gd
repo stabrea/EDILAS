@@ -65,7 +65,7 @@ func _interior(place: String) -> void:
 		for y in range(-4,5):
 			for x in range(-6,7):
 				_floor(Vector2i(x,y),true)
-		_place("exit",Vector2i(0,4),"Return to farmhouse" if place=="bathhouse" else "Return to Haven",true)
+		_place("exit",Vector2i(0,4),"Return to the shuttle" if place=="moon_walk" else "Return to farmhouse" if place=="bathhouse" else "Return to Haven",true)
 		for i in Crossings.TARGETS.size():
 			var entry: Array = Crossings.STOPS[place][i]
 			_place(entry[0],Crossings.TARGETS[i],entry[1],false,"district")

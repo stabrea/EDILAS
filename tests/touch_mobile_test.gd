@@ -23,18 +23,18 @@ func run() -> void:
 	for dimensions: Vector2 in [Vector2(1280,720),Vector2(1600,720),Vector2(1280,960),Vector2(1280,1280)]:
 		t.layout_for(Rect2(Vector2.ZERO,dimensions))
 		var bounds := Rect2(Vector2.ZERO,dimensions)
-		for id: String in t.action_ids():
+		for id: String in t.visible_ids():
 			var r: Rect2 = t.button_rect(id)
 			check(r.size.x >= 108 and r.size.y >= 108,"touch target under 48 px on 640x320 landscape " + id)
 			check(bounds.encloses(r),"touch target outside viewport " + id)
-		var all: Array[String] = t.action_ids()
+		var all: Array = t.visible_ids()
 		for i: int in all.size():
 			for j: int in range(i + 1,all.size()):
 				check(not t.button_rect(all[i]).intersects(t.button_rect(all[j])),"overlapping controls")
 	# An inset models a display cutout and keeps every control within the safe region.
 	var inset := Rect2(75,30,1130,660)
 	t.layout_for(inset)
-	for id: String in t.action_ids():
+	for id: String in t.visible_ids():
 		check(inset.encloses(t.button_rect(id)),"touch target outside inset safe area " + id)
 	# Distinct fingers can move and strike simultaneously.
 	t.layout_for(Rect2(Vector2.ZERO,Vector2(1280,720)))
@@ -62,13 +62,13 @@ func run() -> void:
 	t._input(drag)
 	Input.flush_buffered_events()
 	check(not Input.is_action_pressed("ed_attack"),"drag into gap releases attack")
-	drag.position = t.button_rect("heavy").get_center()
+	drag.position = t.button_rect("guard").get_center()
 	t._input(drag)
 	Input.flush_buffered_events()
-	check(Input.is_action_pressed("ed_heavy"),"drag through gap resumes input")
+	check(not Input.is_action_pressed("ed_guard"),"drag through gap cannot engage a different action")
 	t.set_active(false)
 	Input.flush_buffered_events()
-	check(not Input.is_action_pressed("ed_heavy"),"deactivate releases dragged action")
+	check(not Input.is_action_pressed("ed_guard"),"deactivate leaves guarded action clear")
 	check(not Input.is_action_pressed("ed_attack"),"deactivate clears held actions")
 	t.set_active(true)
 	var first := InputEventScreenTouch.new()
@@ -92,6 +92,7 @@ func run() -> void:
 	check(not Input.is_action_pressed("ed_left"),"last finger releases shared action")
 	# Build mode remaps only Next, and switching modes cannot strand its old action.
 	t.set_build_mode(false)
+	t.set_target_count(2)
 	var mover := InputEventScreenTouch.new()
 	mover.index = 21
 	mover.position = t.button_rect("right").get_center()

@@ -46,6 +46,7 @@ var _goal := Vector2.ZERO
 var _heading := ""
 var _target := ""
 var _toast_left := 0.0
+var _teaching := false
 var _queue: Array[String] = []
 var _buttons: Array[Button] = []
 var _notice_buttons: Array[Button] = []
@@ -185,7 +186,7 @@ func _layout_in(safe: Rect2) -> void:
 	var middle := _region.position.x-_status.end.x-2*gap
 	var top_quest := _mobile and middle>=265.0
 	if not _title:
-		_tool_scroll.show()
+		_tool_scroll.visible=not _mobile
 	for label: Label in [_task,_text,_alert]:
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		label.max_lines_visible = -1
@@ -212,8 +213,8 @@ func _layout_in(safe: Rect2) -> void:
 	var group_width := tool_width + arrows
 	var start_x := safe.position.x+(safe.size.x-group_width)*0.5
 	var y := safe.end.y-tool_side-12.0
-	_tool_prev.visible = overflowing and not _title
-	_tool_next.visible = overflowing and not _title
+	_tool_prev.visible = overflowing and not _title and not _mobile
+	_tool_next.visible = overflowing and not _title and not _mobile
 	_tool_prev.size = Vector2(tool_side,tool_side)
 	_tool_next.size = Vector2(tool_side,tool_side)
 	_tool_prev.position = Vector2(start_x,y).round()
@@ -238,14 +239,17 @@ func _layout_in(safe: Rect2) -> void:
 	_alert.position = Vector2(_region.position.x,(_text.get_rect().end.y if _text.visible and not toast_in_middle else _region.end.y)+gap)
 	_prompt.size = _prompt.get_combined_minimum_size()
 	if top_quest:
-		_text.position.y = (_task.get_rect().end.y+gap if _task.visible else _status.position.y)
+		# Keep the pilgrim and objective marker out of the message column.
+		_text.position = Vector2(_status.position.x,_status.end.y+gap).round()
+		_text.size = Vector2(status_w,0)
 	if _mobile:
 		var reserve := 2.0*(18.0+3.2*108.0+gap)
 		var lane := maxf(144.0,safe.size.x-reserve)
 		_prompt.clip_text = true
 		_prompt.size.x = minf(lane,_prompt.size.x)
 		_prompt.accessibility_name = _prompt.text.strip_edges()
-	_prompt.position = Vector2(safe.position.x+(safe.size.x-_prompt.size.x)*0.5,_tool_scroll.position.y-10.0-_prompt.size.y).round()
+	var prompt_bottom:=safe.end.y-20.0 if _mobile else _tool_scroll.position.y-10.0
+	_prompt.position = Vector2(safe.position.x+(safe.size.x-_prompt.size.x)*0.5,prompt_bottom-_prompt.size.y).round()
 	queue_redraw()
 
 func _layout_compact_title(safe: Rect2, pixel_scale: float) -> void:
@@ -346,7 +350,10 @@ func play(factor: float, keys: Dictionary, mobile: bool = false) -> void:
 	_meal.show()
 	_menu.hide()
 	_theme_scale = factor
-	_tool_scroll.show()
+	_tool_scroll.visible=not mobile
+	var accent:=Color("#82ffcd") if mobile else F.GOLD
+	_prompt.add_theme_stylebox_override("normal",glass_style(Color("#10282bf0"),accent,11))
+	_prompt.add_theme_color_override("font_color",accent if mobile else PARCHMENT)
 	for n: int in TOOLS.size():
 		_buttons[n].custom_minimum_size = Vector2(108,108) if mobile else Vector2(70,50)
 		_buttons[n].add_theme_font_size_override("font_size",20 if mobile else 15)
@@ -374,6 +381,15 @@ func play(factor: float, keys: Dictionary, mobile: bool = false) -> void:
 	_prompt.add_theme_font_size_override("font_size",roundi(18*factor))
 	_layout()
 	_layout.call_deferred()
+
+func teach(text:String)->void:
+	# First-use help is brief and non-modal. Keep pending quest messages.
+	if not _teaching and _toast_left>0 and _text.text!="" and _text.text!=text:
+		_queue.push_front(_text.text)
+	_text.text=text
+	_teaching=true
+	_toast_left=4.6
+	_text.show()
 
 func quiet() -> bool:
 	return _queue.is_empty() and _toast_left <= 0.0
@@ -424,10 +440,12 @@ func refresh(s: State, title: String, goal: Vector2, objective: String, prompt: 
 	# Compact notices remain one line with the complete wording in their detail view.
 	_task.text = objective if _mobile and Touch.compact_window() else objective.replace("   ·   via passages   ·   ","\nVia passages  ·  ")
 	_prompt.visible = prompt != ""
-	_prompt.text = "   " + prompt + "   "
+	_prompt.text = prompt.strip_edges() if _mobile else "   " + prompt + "   "
+	_prompt.accessibility_name=prompt.strip_edges()
 	_alert.visible = warning != ""
 	_alert.text = warning
 	_toast_left -= dt
+	if _toast_left <= 0.0:_teaching=false
 	if _toast_left <= 0.0 and _queue.size():
 		_text.text = _queue.pop_front()
 		_toast_left = clampf(_text.text.length()*0.045,2.1,5.0)

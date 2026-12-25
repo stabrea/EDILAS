@@ -71,15 +71,15 @@ func _place() -> void:
 	radar.scale = Vector2.ONE*_ratio
 	queue_redraw()
 
-func sync(data: Dictionary) -> void:
-	var enabled: bool = not data.is_empty() and not data.get("paused",true) and data.get("armed",true)
+func sync(data: Dictionary, stalled := false, locked := false) -> void:
+	var enabled: bool = not stalled and not locked and not data.is_empty() and not data.get("paused",true) and data.get("armed",true)
 	var wait := int(data.get("cooldown",0))
 	if not enabled and _active: release_all()
 	if _active!=enabled or _mend_wait!=wait:
 		_active = enabled
 		_mend_wait = wait
 		queue_redraw()
-	radar.sync(data)
+	radar.sync(data,stalled,locked)
 
 func release_all() -> void:
 	_touches.clear()

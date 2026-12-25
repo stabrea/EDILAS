@@ -6,7 +6,15 @@ const GOLD := Color("#ffdc99")
 const ICE := Color("#8eeff0")
 const CORAL := Color("#ff816b")
 const INK := Color("#071823")
+# One host survey interval at most. Never predict beyond a received pose.
+const BLEND_SECONDS := 0.080
+const MAX_STEP := 0.55
 var packet := {}
+var _shown := {}
+var _from := {}
+var _age := 0.0
+var _stalled := false
+var _locked := false
 var relief: Relief
 var _reduced := false
 var _contrast := false
@@ -16,6 +24,7 @@ var _font_size := 14
 var _halo := GradientTexture2D.new()
 
 func _init() -> void:
+	set_process(false)
 	custom_minimum_size = Vector2(248,180)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	texture_filter = TEXTURE_FILTER_LINEAR
@@ -33,20 +42,72 @@ func _ready() -> void:
 
 func configure(reduced: bool, high_contrast: bool, text_scale: float = 1.0) -> void:
 	_reduced = reduced
+	if reduced: _snap()
 	_contrast = high_contrast
 	_scale = clampf(text_scale,1.0,2.0)
 	_refresh()
 
-func sync(data: Dictionary) -> void:
-	if packet==data: return
-	# The link validates packets before delivery. Keep a snapshot so a caller
-	# reusing a dictionary cannot leave an old view alive on pause.
+static func _continuous(a: Dictionary, b: Dictionary) -> bool:
+	# The wire carries relative positions, no origin or enemy identities.
+	# Snap on a board shift, a roster change or a large jump in any slot.
+	if a.get("paused",true) or b.get("paused",true): return false
+	if not a.get("armed",true) or not b.get("armed",true): return false
+	if a.cells!=b.cells or a.threats.size()!=b.threats.size(): return false
+	if a.pilot.distance_to(b.pilot)>MAX_STEP or a.spirit.distance_to(b.spirit)>MAX_STEP: return false
+	for i in a.threats.size():
+		if a.threats[i].distance_to(b.threats[i])>MAX_STEP: return false
+	return true
+
+func _snap() -> void:
+	_from = {}
+	_shown = packet
+	set_process(false)
+
+func _sample() -> void:
+	var weight := clampf(_age/BLEND_SECONDS,0,1)
+	if weight>=1.0:
+		_snap()
+		return
+	_shown = packet.duplicate()
+	_shown.pilot = _from.pilot.lerp(packet.pilot,weight)
+	_shown.spirit = _from.spirit.lerp(packet.spirit,weight)
+	var foes: Array[Vector2] = []
+	for i in packet.threats.size():
+		foes.append(_from.threats[i].lerp(packet.threats[i],weight))
+	_shown.threats = foes
+
+func _process(delta: float) -> void:
+	if _from.is_empty(): return
+	_age += delta
+	_sample()
+	_paint()
+
+func sync(data: Dictionary, stalled := false, locked := false) -> void:
+	if packet==data and stalled==_stalled and locked==_locked: return
+	var blend := not locked and not _reduced and not stalled and not _stalled and _continuous(packet,data) and _continuous(_shown,data)
+	var moved: bool = blend and (packet.pilot!=data.pilot or packet.spirit!=data.spirit or packet.threats!=data.threats)
+	# Only the view interpolates. Status, health and mend use this fresh snapshot.
 	packet = data.duplicate(true)
-	if packet.is_empty() or packet.get("paused",true):
+	_stalled = stalled
+	_locked = locked
+	if moved:
+		_from = _shown
+		_age = 0.0
+		_sample()
+		set_process(true)
+	elif blend and not _from.is_empty():
+		_sample() # A HUD-only change must not restart a movement.
+	else:
+		_snap()
+	if stalled:
+		accessibility_description = "Signal stalled. Waiting for host. Controls locked."
+	elif packet.is_empty() or packet.get("paused",true):
 		accessibility_description = "Host paused" if packet else "Waiting for a signal"
 	else:
 		accessibility_description = "Pilgrim %d percent. %s. Enemies %d. You control the lantern." % [
 			packet.hp,_mend(),packet.threats.size()]
+		for event in _results():
+			accessibility_description += " "+event.label+"."
 	_refresh()
 
 func _refresh() -> void:
@@ -63,7 +124,10 @@ func _refresh() -> void:
 		if not relief:
 			relief = Relief.new()
 			add_child(relief)
-		relief.show_survey(packet,_unit)
+	_paint()
+
+func _paint() -> void:
+	if relief and not _stalled: relief.show_survey(_shown,_unit)
 	queue_redraw()
 
 static func _point(p: Vector2, center: Vector2, scale_px: float) -> Vector2:
@@ -84,6 +148,10 @@ func _caption(label: String, baseline: float, color: Color, direction: Horizonta
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size),Color.BLACK if _contrast else INK)
 	var center := size*0.5
+	if _stalled:
+		_caption("Signal stalled",center.y-3,CORAL,HORIZONTAL_ALIGNMENT_CENTER)
+		_caption("Waiting for host…",center.y+_font_size+4,GOLD,HORIZONTAL_ALIGNMENT_CENTER)
+		return
 	if packet.is_empty() or packet.get("paused",true):
 		_caption("Host paused" if packet else "Waiting for a signal",center.y+5,GOLD,HORIZONTAL_ALIGNMENT_CENTER)
 		return
@@ -101,6 +169,29 @@ func _draw() -> void:
 func _caption_inset() -> float:
 	return clampf(size.x*0.03,5,19) + (_font_size if size.x>=265 else 0)
 
+func _results() -> Array[Dictionary]:
+	var events: Array[Dictionary] = []
+	if _locked or _stalled or packet.get("paused",true) or not packet.get("armed",true): return events
+	for key in ["mend","cast"]:
+		if not packet.get(key,{}).is_empty(): events.append(packet[key])
+	return events
+
+func _feedback(events: Array[Dictionary], bottom: float) -> void:
+	# Borrow the legend line while a result is live. A compact display gets
+	# two lines when needed. The HP and recovery counters stay visible.
+	var stack := events.size()>1 and size.x<330
+	var height := _font_size+6
+	var baseline := bottom-height if stack else bottom
+	draw_rect(Rect2(0,baseline-_font_size-2,size.x,size.y-baseline+_font_size+2),INK)
+	for i in events.size():
+		var event := events[i]
+		var align := HORIZONTAL_ALIGNMENT_CENTER
+		if events.size()>1 and not stack:
+			align = HORIZONTAL_ALIGNMENT_LEFT if i==0 else HORIZONTAL_ALIGNMENT_RIGHT
+		var color := ICE if event.success else GOLD if event.charging else CORAL
+		_caption(event.label,baseline,color,align)
+		if stack: baseline += height
+
 func _status() -> void:
 	var inset := _caption_inset()
 	var top := floorf(_font_size+clampf(size.y*0.016,2,10))
@@ -110,15 +201,20 @@ func _status() -> void:
 	var guest := "You" if narrow else "You · Lantern"
 	_caption(host % packet.hp,top,GOLD,HORIZONTAL_ALIGNMENT_LEFT)
 	_caption(_mend(),top,ICE,HORIZONTAL_ALIGNMENT_RIGHT)
-	_caption("Enemies %d"%packet.threats.size(),bottom,CORAL,HORIZONTAL_ALIGNMENT_LEFT)
-	_caption(guest,bottom,ICE,HORIZONTAL_ALIGNMENT_RIGHT)
+	var events := _results()
+	if events.is_empty():
+		_caption("Enemies %d"%packet.threats.size(),bottom,CORAL,HORIZONTAL_ALIGNMENT_LEFT)
+		_caption(guest,bottom,ICE,HORIZONTAL_ALIGNMENT_RIGHT)
+	else:
+		_feedback(events,bottom)
 	if size.x>=265:
 		var r := _font_size*0.295
 		var x := inset-_font_size*0.64
 		var y := bottom-_font_size*0.37
 		draw_circle(Vector2(x,top-_font_size*0.37),r,GOLD,true,-1,true)
-		draw_arc(Vector2(size.x-x,y),r*1.1,0.0,TAU,24,ICE,2.0,true)
-		draw_colored_polygon(PackedVector2Array([Vector2(x-r,y-r),Vector2(x+r,y-r),Vector2(x,y+r)]),CORAL)
+		if events.is_empty():
+			draw_arc(Vector2(size.x-x,y),r*1.1,0.0,TAU,24,ICE,2.0,true)
+			draw_colored_polygon(PackedVector2Array([Vector2(x-r,y-r),Vector2(x+r,y-r),Vector2(x,y+r)]),CORAL)
 	if size.y>=175:
 		var width := minf(size.x*0.34,9*_font_size)
 		var bar := Rect2(inset,top+6,width,clampf(size.y/118,2,5))
@@ -157,8 +253,8 @@ func _flat(center: Vector2) -> void:
 
 func _marks(center: Vector2) -> void:
 	# Ground marks survive occlusion by raised walls or overlapping figures.
-	var lead := _point(packet.pilot,center,_unit)
-	var ally := _point(packet.spirit,center,_unit)
+	var lead := _point(_shown.pilot,center,_unit)
+	var ally := _point(_shown.spirit,center,_unit)
 	var radius := clampf(_unit*0.33,3.2,12.0)
 	var line := 2.9 if _contrast else 1.8
 	var ice := Color("#baffff") if _contrast else ICE
@@ -168,13 +264,19 @@ func _marks(center: Vector2) -> void:
 		var end := (ally-lead).normalized()*radius*1.5
 		draw_line(lead+end,ally-end,Color(INK,0.8),line+1.7,true)
 		draw_line(lead+end,ally-end,Color(ice,0.9 if _contrast else 0.65),line,true)
-	for foe: Vector2 in packet.threats:
-		var spot := _point(foe,center,_unit)
+	var cast: Dictionary = {} if _locked else packet.get("cast",{})
+	var mend: Dictionary = {} if _locked else packet.get("mend",{})
+	if mend.get("success",false): _impact(ally,lead,radius,Color("#94ffb8"),mend.age)
+	for i in _shown.threats.size():
+		var spot := _point(_shown.threats[i],center,_unit)
 		var r := radius*(0.75 if relief else 1.0)
 		# If a foe is on top of a player, anchor its tip above the player
 		# marks so contact never hides the enemy entirely.
 		if minf(spot.distance_to(lead),spot.distance_to(ally)) < radius*2.2:
 			spot.y -= radius*2.9
+		if i==cast.get("slot",-1):
+			if cast.charging: draw_arc(spot,radius*2,0,TAU,24,gold,line,true)
+			elif cast.success: _impact(ally,spot,radius,ice,cast.age)
 		var triangle := PackedVector2Array([spot+Vector2(-1,-0.32)*r,spot+Vector2(1,-0.32)*r,
 			spot+Vector2(0,1.24)*r,spot+Vector2(-1,-0.32)*r])
 		draw_polyline(triangle,INK,line+2.3,true)
@@ -185,3 +287,12 @@ func _marks(center: Vector2) -> void:
 	draw_arc(ally,radius*1.56,0.0,TAU,32,ice,line,true)
 	if not relief or _contrast:
 		draw_circle(ally,radius*0.53,ice,true,-1,true)
+
+func _impact(start: Vector2, end: Vector2, radius: float, tint: Color, age: float) -> void:
+	if age>=0.60: return
+	var ring := radius*(2.0 if _reduced else 1.6+age*2.8)
+	if age<0.32 and not _reduced:
+		draw_line(start,end,INK,5,true)
+		draw_line(start,end,tint,2.8,true)
+	draw_arc(end,ring,0,TAU,32,INK,4.8,true)
+	draw_arc(end,ring,0,TAU,32,tint,2.5,true)

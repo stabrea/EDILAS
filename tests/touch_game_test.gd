@@ -27,6 +27,95 @@ func finger(id: String, down: bool, index: int = 1) -> void:
 	root.push_input(e,true)
 	Input.flush_buffered_events()
 
+func click(button: Button, touch: bool = false) -> void:
+	var spot := button.get_global_rect().get_center()
+	for down: bool in [true,false]:
+		if touch:
+			var tap := InputEventScreenTouch.new()
+			tap.index = 0
+			tap.position = spot
+			tap.pressed = down
+			root.push_input(tap,true)
+		else:
+			var event := InputEventMouseButton.new()
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.position = spot
+			event.global_position = spot
+			event.pressed = down
+			root.push_input(event,true)
+		await frames(1)
+	await frames(4)
+
+func menu_tap(id: String, label: String) -> bool:
+	for button: Button in g.folio.rows:
+		if button.get_meta("id","") != id:
+			continue
+		g.folio.scroll.ensure_control_visible(button)
+		await frames(2)
+		var spot := button.get_global_rect().get_center()
+		check(button.is_visible_in_tree() and not button.disabled and g.folio.scroll.get_global_rect().has_point(spot),"reachable menu entry "+label)
+		check(button.accessibility_name == label and button.size.y >= 48,"named touch target "+label)
+		await click(button,true)
+		return true
+	check(false,"missing menu entry "+label)
+	return false
+
+func mobile_routes() -> void:
+	# Enter via Pause and tap the actual rows. No direct dispatch to a destination.
+	if await menu_tap("go:root:wayglass","Wayglass"):
+		check(g.stack == ["root:pause","root:wayglass"] and g.wayglass.visible,"Pause opens Wayglass")
+		g._back()
+		await frames()
+	if not await menu_tap("page:systems","Your life here"):
+		return
+	check(g.stack == ["root:pause","root:systems"],"Pause opens Your life here")
+	if g.stack != ["root:pause","root:systems"]:
+		return
+	var routes := {"inventory":"craft:bag","gear":"combat:gear","craft":"craft:recipes",
+		"build":"craft:build","journal":"story:journal","mark":"mark:sheet","map":"map"}
+	for action: String in routes:
+		var target: String = routes[action]
+		var label := "Surveyed map" if action == "map" else action.capitalize()
+		check(g._keys[action] == "Pause > Your life here > "+label,"touch hint matches visible entry "+label)
+		if not await menu_tap("do:map" if action == "map" else "go:"+target,label):
+			continue
+		if action == "map":
+			check(g.atlas.visible and not g.folio.visible and not g.touch.visible,"map owns input after menu selection")
+		else:
+			check(g.stack.back() == target and g.folio.visible and g.folio._last == target,"opens "+label)
+			g._back()
+			await frames()
+			check(g.stack.back() == "root:systems","Back returns to Your life here from "+label)
+
+func desktop_toolbar() -> void:
+	g.touch_platform = false
+	g.controls.touch = false
+	g._apply()
+	await frames()
+	g.set_process(false)
+	var narrow := Rect2(380,30,520,620)
+	g.hud._layout_in(narrow)
+	await frames()
+	check(not g.touch.visible and g.hud._tool_scroll.visible,"desktop retains toolbar")
+	check(narrow.encloses(g.hud._tool_scroll.get_rect()),"narrow desktop toolbar stays in safe area")
+	check(g.hud._tool_next.visible and narrow.encloses(g.hud._tool_next.get_rect()),"narrow toolbar has accessible next arrow")
+	await click(g.hud._tool_next)
+	check(g.hud._tool_scroll.scroll_horizontal > 0,"next arrow scrolls narrow toolbar")
+	check(g.stack.is_empty(),"next arrow does not activate gameplay action")
+	g.hud._tool_scroll.ensure_control_visible(g.hud._buttons.back())
+	await frames()
+	await click(g.hud._buttons.back())
+	check(g.stack == ["root:pause"],"last toolbar action can be activated after scrolling")
+	g._resume()
+	var tiny := Rect2(50,50,320,240)
+	g.hud._layout_in(tiny)
+	check(tiny.encloses(g.hud._tool_scroll.get_rect()) and tiny.encloses(g.hud._tool_next.get_rect()),"minimum safe area contains desktop toolbar")
+	g.touch_platform = true
+	g.controls.touch = true
+	g._apply()
+	g.set_process(true)
+	await frames()
+
 func _run() -> void:
 	var prefs := Controls.new()
 	prefs.path = "user://touch_preferences_%d_%d.cfg" % [OS.get_process_id(),Time.get_ticks_usec()]
@@ -64,15 +153,7 @@ func _run() -> void:
 		if entry.get_meta("id","") == "page:keys_keyboard": binding_button = entry
 	check(binding_button != null,"touch can find keyboard bindings")
 	if binding_button:
-		var spot := binding_button.get_global_rect().get_center()
-		for down: bool in [true,false]:
-			var click := InputEventMouseButton.new()
-			click.button_index = MOUSE_BUTTON_LEFT
-			click.position = spot
-			click.pressed = down
-			root.push_input(click,true)
-			await frames(1)
-		await frames()
+		await click(binding_button,true)
 		check(not g.stack.is_empty() and g.stack.back() == "root:keys_keyboard","touch opens optional keyboard bindings")
 	g._resume()
 	g._open("root:settings")
@@ -88,68 +169,26 @@ func _run() -> void:
 	g._settings()
 	g._show()
 	await frames()
+	var original_size := g.folio.size
 	for view: Vector2 in [Vector2(1600,720),Vector2(1280,960)]:
 		g.folio.size = view
 		g.folio._resize()
 		check(Rect2(Vector2.ZERO,view).encloses(g.folio.book.get_rect()),"settings panel remains in resized viewport")
+	g.folio.size = original_size
 	g._resume()
 	g.session.begin(1,1927,0)
 	g._activate()
 	await frames()
 	check(g.touch.visible,"gameplay touch overlay visible")
-	check(g.hud._buttons[0].custom_minimum_size.x >= 108 and g.hud._buttons[0].custom_minimum_size.y >= 108,"mobile toolbar target size")
-	check(g.hud._buttons[0].get_theme_font_size("font_size") >= 20,"mobile toolbar labels readable")
-	for id: String in g.touch.action_ids():
-		check(not g.touch.button_rect(id).intersects(g.hud._tool_scroll.get_rect()),"touch overlay does not cover toolbar")
-	var safe := Rect2(75,30,1130,620)
-	g.hud._layout_in(safe)
-	g.touch.layout_for(safe)
-	check(safe.encloses(g.hud._tool_scroll.get_rect()),"toolbar stays inside safe inset")
-	for id: String in g.touch.action_ids():
-		check(safe.encloses(g.touch.button_rect(id)),"touch stays inside safe inset")
-		check(not g.touch.button_rect(id).intersects(g.hud._tool_scroll.get_rect()),"inset touch overlay clears toolbar")
-	var narrow := Rect2(240,30,800,620)
-	g.set_process(false)
-	g.hud._layout_in(narrow)
-	g.touch.layout_for(narrow)
-	await frames()
-	check(narrow.encloses(g.hud._tool_scroll.get_rect()),"narrow toolbar viewport stays in safe area")
-	for id: String in g.touch.action_ids():
-		check(not g.touch.button_rect(id).intersects(g.hud._tool_scroll.get_rect()),"narrow touch clears toolbar")
-	check(g.hud._tool_next.visible and narrow.encloses(g.hud._tool_next.get_rect()),"narrow toolbar has accessible next arrow")
-	var arrow_pos := g.hud._tool_next.get_global_rect().get_center()
-	for down: bool in [true,false]:
-		var click := InputEventMouseButton.new()
-		click.button_index = MOUSE_BUTTON_LEFT
-		click.position = arrow_pos
-		click.pressed = down
-		root.push_input(click,true)
-		await frames(1)
-	await frames()
-	check(g.hud._tool_scroll.scroll_horizontal > 0,"next arrow scrolls narrow toolbar")
-	check(g.stack.is_empty(),"next arrow does not activate gameplay action")
-	g.hud._tool_scroll.ensure_control_visible(g.hud._buttons.back())
-	await frames()
-	var last_pos: Vector2 = g.hud._buttons.back().get_global_rect().get_center()
-	for down: bool in [true,false]:
-		var click := InputEventMouseButton.new()
-		click.button_index = MOUSE_BUTTON_LEFT
-		click.position = last_pos
-		click.pressed = down
-		root.push_input(click,true)
-		await frames(1)
-	check(g.stack == ["root:pause"],"last toolbar action can be activated after scrolling")
-	g._resume()
-	var tiny := Rect2(50,50,320,240)
-	g.hud._layout_in(tiny)
-	g.touch.layout_for(tiny)
-	check(tiny.encloses(g.hud._tool_scroll.get_rect()) and tiny.encloses(g.hud._tool_next.get_rect()),"minimum safe area contains toolbar")
-	for id: String in g.touch.action_ids():
-		check(tiny.encloses(g.touch.button_rect(id)),"minimum safe area contains touch button")
-		check(not g.touch.button_rect(id).intersects(g.hud._tool_scroll.get_rect()),"minimum safe area keeps touch and toolbar apart")
-	g.set_process(true)
-	g.hud._layout()
+	for safe: Rect2 in [Rect2(75,30,1130,620),Rect2(240,30,800,620),Rect2(50,50,320,240)]:
+		g.hud._layout_in(safe)
+		g.touch.layout_for(safe)
+		check(not g.hud._tool_scroll.visible and not g.hud._tool_next.visible and not g.hud._tool_prev.visible,"mobile toolbar and arrows hidden")
+		for id: String in g.touch.visible_ids():
+			check(safe.encloses(g.touch.button_rect(id)),"touch stays inside safe inset "+id)
+		check(g.touch.button_rect("pause").has_area() and g.touch._mouse_blocks.pause.accessibility_name == "Pause","Pause remains accessible")
 	g.touch._relayout()
+	await desktop_toolbar()
 	check(g.controls.touch and g._keys.interact == "Use" and g._keys.attack == "Strike","mobile prompts")
 	g._open("story:intro")
 	await frames()
@@ -184,7 +223,17 @@ func _run() -> void:
 	finger("right",false)
 	await frames()
 	check(g.s.pos.distance_to(start) > 0.1,"touch moves player")
+	g.s.pos = Vector2.ZERO
 	g._target()
+	check(g.targets.size() == 1 and not g.touch.button_rect("next").has_area(),"Next is hidden for a single nearby target")
+	# The bench and fire are three tiles apart. Their midpoint is in reach of both.
+	var bench := Vector2(g.session.world.lookup("workbench").p)
+	var fire := Vector2(g.session.world.lookup("campfire").p)
+	g.s.pos = bench.lerp(fire,0.5)
+	g._target()
+	await frames(2)
+	check(g.targets.size() >= 2 and g.touch.button_rect("next").has_area(),"Next appears with multiple nearby targets")
+	var previous_target: Dictionary = g.target
 	var prior_choice: int = g._choice
 	var pad := InputEventJoypadButton.new()
 	pad.button_index = JOY_BUTTON_RIGHT_STICK
@@ -197,7 +246,8 @@ func _run() -> void:
 	finger("next",false,9)
 	await frames(2)
 	check(g.controls.touch and g._keys.interact == "Use", "overlay action restores touch prompts")
-	check(g._choice == prior_choice + 1, "overlay action activates exactly once while changing mode")
+	check(g._choice == prior_choice + 1 and g.target != previous_target, "Next cycles exactly once while changing mode")
+	check(g.hud._prompt.accessibility_name == g.hud._prompt.text and g.hud._prompt.text.contains("2/"),"accessible prompt names the selected candidate")
 	finger("attack",true,4)
 	await frames(2)
 	check(Input.is_action_pressed("ed_attack"),"touch attack held")
@@ -206,12 +256,7 @@ func _run() -> void:
 	check(g.stack == ["root:pause"],"touch opens pause")
 	check(not g.touch.visible and not Input.is_action_pressed("ed_attack"),"menu releases held touch actions")
 	finger("pause",false,5)
-	g._resume()
-	await frames()
-	check(g.touch.visible,"touch returns on resume")
-	g._map()
-	await frames()
-	check(not g.touch.visible and g.atlas.visible,"map owns input")
+	await mobile_routes()
 	g._resume()
 	await frames()
 	check(g.touch.visible,"touch returns after map")

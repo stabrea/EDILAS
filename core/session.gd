@@ -317,6 +317,16 @@ func cross(id: String) -> bool:
 	checkpoint.emit()
 	return true
 
+func land_on_lys() -> bool:
+	if not s or s.mode!="room" or s.place!="starport" or s.hp<=0 or not s.near("shuttle"):
+		return false
+	if Watch.active(s) or s.flags.get("sky_destination",0)!=1:
+		return false
+	move_to("room","moon_walk",0)
+	s.visited["lys_surface"]=true
+	checkpoint.emit()
+	return true
+
 func back_room() -> bool:
 	if s.mode!="room" or s.place!="home" or not (s.near("washdoor") or s.near("bed") or s.near("hearth")):
 		return false
@@ -346,6 +356,10 @@ func descend(n: int) -> void:
 	checkpoint.emit()
 
 func leave() -> void:
+	if s.mode=="room" and s.place=="moon_walk":
+		move_to("room","starport",0,1,Vector2(4,-1))
+		checkpoint.emit()
+		return
 	if s.mode=="room" and s.place=="bathhouse":
 		move_to("room","home",0,1,Vector2(-5,-1))
 		checkpoint.emit()
@@ -575,7 +589,27 @@ func candidates() -> Array[Dictionary]:
 					targets.append({"id":"apple","kind":"fruit","p":p,"name":"Pick apples"})
 				targets.append({"id":item,"kind":"resource","p":p,"name":ITEMS[item]})
 	targets.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _priority(a) < _priority(b))
+	if targets.size() > 1 and s.mode in ["field","room"]:
+		# Move just the default. Cycling retains every other target in proximity order.
+		var preferred := _objective_index(targets)
+		if preferred > 0:
+			targets.push_front(targets.pop_at(preferred))
 	return targets
+
+func _objective_index(targets: Array[Dictionary]) -> int:
+	var pin: String = s.flags.get("pin","") if s.mode == "field" else ""
+	if pin != "":
+		# A player-built bench may share the map anchor's ID.
+		var pinned := targets.find(world.lookup(pin))
+		if pinned >= 0:
+			return pinned
+	var goal := story.target(s)
+	for i in targets.size():
+		var id: String = targets[i].id
+		# Both Thomas and Community Hall start the same arrival scene.
+		if id == goal or (goal == "town0" and id == "thomas"):
+			return i
+	return -1
 
 func _priority(a: Dictionary) -> float:
 	var d := Vector2(a.p) - s.pos

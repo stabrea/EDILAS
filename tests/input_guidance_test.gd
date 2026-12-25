@@ -5,7 +5,9 @@ const Controls = preload("res://ui/controls.gd")
 const State = preload("res://core/state.gd")
 const Folio = preload("res://ui/folio.gd")
 var errors: Array[String] = []
+var checks := 0
 func check(ok: bool, label: String) -> void:
+	checks += 1
 	if not ok:
 		errors.append(label)
 		printerr("FAIL ", label)
@@ -23,11 +25,20 @@ func _initialize() -> void:
 	check(touch.body.begins_with("Touch"),"touch is primary")
 	check(not touch.body.contains("Mouse click") and not has_row(touch,"reset_keys"),"touch screen avoids desktop dump")
 	check(has_row(touch,"page:keys_keyboard"),"keyboard bindings remain accessible")
-	controls.compact_touch = true
-	check(controls.names().map.contains("Pause") and controls.names().map.contains("Your life here"),"compact map has reachable path")
-	check(controls.names().inventory.contains("Pause") and controls.names().mark.contains("Pause"),"compact tools have reachable paths")
+	var systems := pages.make(state,"systems")
+	for compact: bool in [false,true]:
+		controls.compact_touch = compact
+		var names := controls.names()
+		var guide := pages.make(state,"keys")
+		check(names.pause == "Pause" and names.quick == "Pause > Save game","touch pause and save")
+		for action: String in ["inventory","gear","craft","build","map","journal","mark","settlement"]:
+			var route: String = "do:map" if action == "map" else Pages.LINKS[action]
+			var index: int = systems.rows.find_custom(func(row: Dictionary) -> bool: return row.id == route)
+			check(index >= 0,"systems menu includes "+action)
+			if index >= 0:
+				var path := "Pause > %s > %s" % [systems.title,systems.rows[index].label]
+				check(names[action] == path and guide.bindings[action] == path,"touch settings match menu path "+action)
 	controls.compact_touch = false
-	check(controls.names().map == "Map", "wide touch retains map button")
 	controls.touch = false
 	controls.gamepad = true
 	var pad: Dictionary = pages.make(state,"keys")
@@ -49,5 +60,5 @@ func _initialize() -> void:
 		folio.call("set_gamepad_mode",false)
 		check(folio._hint(false).contains("Enter"), "keyboard footer restored")
 	folio.free()
-	print("INPUT GUIDANCE ", 14, " checks, ", errors.size(), " failures")
+	print("INPUT GUIDANCE ", checks, " checks, ", errors.size(), " failures")
 	quit(1 if errors.size() else 0)

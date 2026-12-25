@@ -38,6 +38,7 @@ func _run() -> void:
 	root.add_child(t)
 	await process_frame
 	t.set_active(true)
+	t.set_target_count(2)
 	var safe := Rect2(Vector2.ZERO,Vector2(1280,960))
 	t.layout_for(safe,true)
 	validate_page(t,safe)
@@ -54,7 +55,7 @@ func _run() -> void:
 	check(Input.is_action_pressed("ed_right") and Input.is_action_pressed("ed_attack"),"movement and attack can be held together")
 	finger(t,"right",false,1)
 	finger(t,"page",true,3)
-	check(not Input.is_action_pressed("ed_attack"),"page switch releases hidden held attack")
+	check(Input.is_action_pressed("ed_attack"),"opening More preserves a visible held attack")
 	finger(t,"attack",false,2)
 	finger(t,"page",false,3)
 	validate_page(t,safe)
@@ -75,8 +76,9 @@ func _run() -> void:
 	t.layout_for(Rect2(Vector2.ZERO,Vector2(1440,720)),false)
 	Input.flush_buffered_events()
 	check(not Input.is_action_pressed("ed_right") and not Input.is_action_pressed("ed_heavy"),"resize releases held actions")
-	for id: String in t.action_ids():
-		check(id in t.visible_ids() and t.button_rect(id).size.x >= 108,"normal landscape retains full controls")
+	check("page" in t.visible_ids() and "heavy" not in t.visible_ids(),"normal landscape returns to primary field controls")
+	for id: String in t.visible_ids():
+		check(t.button_rect(id).size.x >= 108,"normal landscape retains full-size controls")
 	t.layout_for(safe,true)
 	check("attack" in t.visible_ids(),"re-entering compact resets to first page")
 	print("Compact touch ",checks," checks, ",failures," failures")

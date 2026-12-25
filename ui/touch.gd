@@ -4,7 +4,19 @@ extends Control
 signal interaction_started
 const ACTIONS: Array[String] = ["up","left","down","right","switch","imprint","next","guard","attack","heavy","interact","dodge","pause"]
 const LABELS := {"up":"▲","left":"◀","down":"▼","right":"▶","switch":"Swap","imprint":"Mark","next":"Next","guard":"Guard","attack":"Strike","heavy":"Heavy","interact":"Use","dodge":"Roll","pause":"Pause"}
-const PLACES := {"up":Vector2i(1,0),"left":Vector2i(0,1),"down":Vector2i(1,2),"right":Vector2i(2,1),"switch":Vector2i(0,0),"imprint":Vector2i(1,0),"next":Vector2i(2,0),"guard":Vector2i(0,1),"attack":Vector2i(1,1),"heavy":Vector2i(2,1),"interact":Vector2i(0,2),"dodge":Vector2i(2,2),"pause":Vector2i(1,2)}
+const DIRECTIONS := ["up","left","down","right"]
+const FIELD := ["guard","attack","dodge","interact","pause","page"]
+const EXTRA := ["switch","imprint","heavy"]
+const ARENA := ["guard","attack","dodge","pause","switch","imprint","heavy"]
+const BUILD := ["interact","next","imprint","pause"]
+# Keep the right thumb's combat positions fixed. Heavy shares the optional
+# Next slot on the second page, never a primary action's position.
+const PLACES := {
+	"up":Vector2i(1,0),"left":Vector2i(0,1),"down":Vector2i(1,2),"right":Vector2i(2,1),
+	"switch":Vector2i(0,0),"imprint":Vector2i(1,0),"pause":Vector2i(2,0),
+	"heavy":Vector2i(0,1),"next":Vector2i(0,1),"interact":Vector2i(1,1),"guard":Vector2i(2,1),
+	"page":Vector2i(0,2),"attack":Vector2i(1,2),"dodge":Vector2i(2,2)
+}
 var _rects: Dictionary = {}
 var _touches: Dictionary = {}
 var _movement: Dictionary = {}
@@ -22,17 +34,18 @@ const FADE_AFTER := 3.0
 var _mouse_blocks: Dictionary = {}
 var _last_bounds := Rect2()
 var _compact := false
-var _page := 0
-const DIRECTIONS := ["up","left","down","right"]
-const COMPACT_PAGES := [["guard","attack","next","interact","pause","dodge","page"], ["switch","imprint","heavy","page"]]
-const COMPACT_POS := {"guard":Vector2i(0,0),"attack":Vector2i(1,0),"next":Vector2i(2,0),"interact":Vector2i(0,1),"pause":Vector2i(1,1),"dodge":Vector2i(2,1),"page":Vector2i(1,2),"switch":Vector2i(0,0),"imprint":Vector2i(1,0),"heavy":Vector2i(2,0)}
+var _more := false
+var _multiple_targets := false
+var _arena_mode := false
 
 func _ready() -> void:
 	if not InputMap.has_action("ed_touch_undo"):
 		InputMap.add_action("ed_touch_undo")
 	visible = false
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# The stick hub and diagonal sectors fall between the arrow buttons.
+	# Block the matching pointer there too, while leaving terrain clickable.
+	mouse_filter = Control.MOUSE_FILTER_STOP
 	for id: String in ACTIONS + ["page"]:
 		var block := Control.new()
 		block.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -76,7 +89,20 @@ func compact_mode() -> bool:
 	return _compact
 
 func visible_ids() -> Array:
-	return DIRECTIONS + COMPACT_PAGES[_page] if _compact else ACTIONS.duplicate()
+	if _build_mode:
+		return DIRECTIONS + BUILD
+	if _arena_mode:
+		return DIRECTIONS + ARENA
+	if _more:
+		return DIRECTIONS + FIELD + EXTRA
+	return DIRECTIONS + FIELD + (["next"] if _multiple_targets else [])
+
+func _label(id: String) -> String:
+	if id == "page":
+		return "Back" if _more else "More"
+	if id == "next" and _build_mode:
+		return "Undo"
+	return LABELS[id]
 
 func _relayout() -> void:
 	layout_for(safe_bounds(size),compact_window())
@@ -92,33 +118,34 @@ func _process(delta: float) -> void:
 			layout_for(bounds,compact_window())
 
 func layout_for(bounds: Rect2, compact: bool = false) -> void:
-	_last_bounds = bounds
-	if compact != _compact:
+	if compact != _compact or bounds != _last_bounds:
 		_clear_fingers()
-		_page = 0
+		_more = false
+	_last_bounds = bounds
 	_compact = compact
-	if compact:
-		_layout_compact(bounds)
-		_frame_stick()
-		return
-	var reserve := toolbar_side(bounds) + 20.0
-	var side := clampf(minf(bounds.size.x/7.5,(bounds.size.y-reserve)/3.3),40.0,108.0)
-	var gap := maxf(5.0,side*0.10)
+	var gap := 8.0 if compact else minf(12.0,bounds.size.x*0.015)
+	var margin := 16.0 if compact else 18.0
+	var bottom := 32.0 if compact else margin
+	var max_side := 192.0 if compact else 108.0
+	var side := maxf(1.0,minf(max_side,minf((bounds.size.x-2.0*margin-5.0*gap)/6.0,(bounds.size.y-bottom-2.0*gap)/3.0)))
 	var step := side + gap
-	var bottom := bounds.end.y - reserve
-	var left := Vector2(bounds.position.x + 18.0,bottom - step*2.0 - side)
-	var right := Vector2(bounds.end.x - 18.0 - step*2.0 - side,left.y)
+	var grid := side * 3.0 + gap * 2.0
+	var y := bounds.end.y - bottom - grid
+	var left := Vector2(bounds.position.x+margin,y)
+	var right := Vector2(bounds.end.x-margin-grid,y)
 	_rects.clear()
-	if _mouse_blocks.has("page"):
-		_mouse_blocks.page.hide()
-	for id: String in ACTIONS:
+	var shown := visible_ids()
+	for id: String in ACTIONS + ["page"]:
 		if _mouse_blocks.has(id):
-			_mouse_blocks[id].show()
-		var origin := left if id in ["up","left","down","right"] else right
+			_mouse_blocks[id].visible = id in shown
+		if id not in shown:
+			continue
+		var origin := left if id in DIRECTIONS else right
 		_rects[id] = Rect2(origin + Vector2(PLACES[id])*step,Vector2(side,side))
 		if _mouse_blocks.has(id):
 			_mouse_blocks[id].position = _rects[id].position
 			_mouse_blocks[id].size = _rects[id].size
+			_mouse_blocks[id].accessibility_name = _label(id)
 	_frame_stick()
 	queue_redraw()
 
@@ -161,52 +188,50 @@ func _steer(finger: int, point: Vector2) -> void:
 		_release(id)
 	queue_redraw()
 
-func _layout_compact(bounds: Rect2) -> void:
-	var gap := 8.0
-	var margin := 16.0
-	var side := maxf(1.0,minf(192.0,minf((bounds.size.x-2.0*margin-4.0*gap)/6.0,(bounds.size.y-32.0-2.0*gap)/3.0)))
-	var step := side + gap
-	var grid := side * 3.0 + gap * 2.0
-	var y := bounds.end.y - 32.0 - grid
-	var left := Vector2(bounds.position.x+margin,y)
-	var right := Vector2(bounds.end.x-margin-grid,y)
-	_rects.clear()
-	var visible := visible_ids()
-	for id: String in ACTIONS + ["page"]:
-		if _mouse_blocks.has(id):
-			_mouse_blocks[id].visible = id in visible
-		if id not in visible:
-			continue
-		var origin := left if id in DIRECTIONS else right
-		var cell: Vector2i = PLACES[id] if id in DIRECTIONS else COMPACT_POS[id]
-		_rects[id] = Rect2(origin + Vector2(cell)*step,Vector2(side,side))
-		if _mouse_blocks.has(id):
-			_mouse_blocks[id].position = _rects[id].position
-			_mouse_blocks[id].size = _rects[id].size
-	queue_redraw()
+func _cancel_action(finger: int) -> void:
+	# Keep ownership until lift. A slide across a different button cannot
+	# become a press, including when the layout changes under a finger.
+	var id: String = _touches[finger]
+	_touches[finger] = ""
+	_release(id)
+
+func _refresh_actions() -> void:
+	var shown := visible_ids()
+	for finger: int in _touches.keys():
+		if not _movement.has(finger) and _touches[finger] not in shown:
+			_cancel_action(finger)
+	layout_for(_last_bounds,_compact)
 
 func _next_page() -> void:
-	# Clear any held actions that will disappear when changing pages.
-	for finger: Variant in _touches.keys():
-		if not _movement.has(finger) and _touches[finger] not in DIRECTIONS:
-			var id: String = _touches[finger]
-			_touches.erase(finger)
-			_release(id)
-	_page = 1 - _page
-	layout_for(_last_bounds,true)
+	_more = not _more
+	_refresh_actions()
+
+func set_target_count(count: int) -> void:
+	var multiple := count >= 2
+	if multiple == _multiple_targets:
+		return
+	_multiple_targets = multiple
+	if not _build_mode and not _arena_mode and not _more:
+		_refresh_actions()
+
+func set_arena_mode(value: bool) -> void:
+	if _arena_mode == value:
+		return
+	_arena_mode = value
+	_more = false
+	_refresh_actions()
 
 func set_build_mode(value: bool) -> void:
 	if _build_mode == value:
 		return
-	# Release only the remapped control under its old action; movement and
-	# other held fingers remain active across the mode change.
-	for finger: Variant in _touches.keys():
+	# Release Next or Undo using its old binding, before remapping.
+	for finger: int in _touches.keys():
 		if _touches[finger] == "next":
-			_touches.erase(finger)
-			_release("next")
+			_cancel_action(finger)
 	_build_mode = value
+	_more = false
 	reveal_controls()
-	queue_redraw()
+	_refresh_actions()
 
 func reveal_controls() -> void:
 	var was_faded := _idle_seconds >= FADE_AFTER
@@ -229,6 +254,8 @@ func set_active(value: bool) -> void:
 	visible = value
 	if not value:
 		_clear_fingers()
+		if _more:
+			_next_page()
 	queue_redraw()
 
 func _emit_action(id: String, pressed: bool) -> void:
@@ -244,8 +271,14 @@ func _release(id: String) -> void:
 	if id != "" and not _held(id):
 		_emit_action(id,false)
 
+func _has_point(point: Vector2) -> bool:
+	return _reach > 0.0 and point.distance_to(_stick) < 1.34*_reach
+
+func owns_point(point: Vector2) -> bool:
+	return _enabled and (_has_point(point) or _at(point) != "")
+
 func _at(p: Vector2) -> String:
-	for id: String in visible_ids():
+	for id: String in _rects:
 		if button_rect(id).has_point(p):
 			return id
 	return ""
@@ -258,7 +291,7 @@ func _input(event: InputEvent) -> void:
 		if e.pressed and not e.canceled:
 			reveal_controls()
 			var id := _at(e.position)
-			if id in DIRECTIONS or (id=="" and _reach>0.0 and e.position.distance_to(_stick)<1.34*_reach):
+			if id in DIRECTIONS or (id=="" and _has_point(e.position)):
 				interaction_started.emit()
 				_movement[e.index] = true
 				_steer(e.index,e.position)
@@ -267,6 +300,7 @@ func _input(event: InputEvent) -> void:
 			if id != "":
 				interaction_started.emit()
 			if id == "page":
+				_touches[e.index] = ""
 				_next_page()
 				get_viewport().set_input_as_handled()
 			elif id != "":
@@ -292,19 +326,11 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if _touches.has(e.index):
-			var old: String = _touches[e.index]
-			var next := _at(e.position)
-			if next == "page":
-				next = ""
-			if old != next:
-				_touches.erase(e.index)
-				_release(old)
-				var first := not _held(next)
-				_touches[e.index] = next
-				if next != "" and first:
-					_emit_action(next,true)
+			var id: String = _touches[e.index]
+			if id != "" and not button_rect(id).has_point(e.position):
+				_cancel_action(e.index)
+				queue_redraw()
 			get_viewport().set_input_as_handled()
-			queue_redraw()
 
 func set_high_contrast(value: bool) -> void:
 	_high_contrast = value
@@ -334,7 +360,7 @@ func show_context(held: String, focus: String) -> void:
 func visual_style(pressed: bool) -> Dictionary:
 	# Independent from input hitboxes. High contrast is an explicit accessibility option.
 	var faded := not _high_contrast and not pressed and _idle_seconds >= FADE_AFTER
-	var fill := Color("#10262f20") if faded else Color("#10262f55")
+	var fill := Color("#10262f16") if faded else Color("#10262f44")
 	if _high_contrast:
 		fill = Color("#10262fc9")
 	if pressed:
@@ -355,6 +381,6 @@ func _draw() -> void:
 	for id: String in visible_ids():
 		if id in DIRECTIONS:
 			continue
-		var text: String = ("More" if _page == 0 else "Back") if id == "page" else ("Undo" if _build_mode and id == "next" else LABELS[id])
+		var text := _label(id)
 		var pressed := _held(id)
 		_art.key(self,id,text,button_rect(id),visual_style(pressed),pressed,_compact,_high_contrast)

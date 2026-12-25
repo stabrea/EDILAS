@@ -87,7 +87,7 @@ func sync(field: Node2D,s: State,dt: float,quiet: bool,wood: Dictionary) -> void
 	if s.mode=="room" and s.place=="tavern":
 		_dt = _tavern.advance(field._service_clock,quiet)
 		_clock = 0.0 if quiet else field._service_clock
-		_tavern.draw(field,s,quiet,_person)
+		_tavern.draw(field,s,quiet,_person,_bodies)
 		_dt = dt
 		_clock = 0.0 if quiet else s.elapsed
 	if s.mode=="field":

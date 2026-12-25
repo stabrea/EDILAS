@@ -387,7 +387,8 @@ func _valid(data: Dictionary, slot: int) -> bool:
 		return false
 	if not preload("res://story/covenant.gd").valid(data.flags):
 		return false
-	if not Crossings.RainRoute.valid(data.flags):return false
+	if not Crossings.RainRoute.valid(data.flags) or not Crossings.MoonWalk.valid(data.flags):return false
+	if data.place=="moon_walk" and data.flags.get("sky_destination",0)!=1:return false
 	var sky: Variant = data.flags.get("sky_destination",0)
 	if sky is not int or sky not in [0,1,2]:
 		return false

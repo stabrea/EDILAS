@@ -10,12 +10,13 @@ const Districts = {
 	"clinic":preload("res://pilgrimage3d/clinic.gd"),
 	"world_tree":preload("res://pilgrimage3d/world_tree.gd"),
 	"hours_palace":preload("res://pilgrimage3d/hours_palace.gd"),
+	"moon_walk":preload("res://pilgrimage3d/moon_walk.gd"),
 	"starport":preload("res://pilgrimage3d/starport.gd"),
 	"rainmarket":preload("res://pilgrimage3d/rainmarket.gd"),
 	"skyline":preload("res://pilgrimage3d/skyline.gd"),
 	"beast_market":preload("res://pilgrimage3d/beast_market.gd")
 }
-const Water = preload("res://journey/swimming.gd")
+const Waypoint = preload("res://view/waypoint.gd")
 const WIDTH := 8
 const TREE_TYPES := ["tree","ore","bush","mushroom","herb"]
 const SITES := ["dungeon","ruin","gate","rift","shadow","shrine","stairs","mine_station","ledger","treasure","spirit"]
@@ -252,7 +253,7 @@ func _frame(field: Node2D,s: State) -> void:
 				camera.size=maxf(13.4-1.25*zoom,18*size.y/maxf(1.0,size.x))
 			"hours_palace":
 				_center=s.pos*0.14
-			"starport":
+			"starport","moon_walk":
 				_pitch=0.60
 				_elevation=1.48
 				camera.size=maxf(11.6-0.6*zoom,16*size.y/maxf(1.0,size.x))
@@ -444,6 +445,12 @@ func _clear() -> void:
 	_ground.clear()
 	for item: Dictionary in _objects.values(): item.node.queue_free()
 	_objects.clear()
+	# Districts have their own geometry and skip _stream. Never retain the
+	# previous region's occlusion markers, floor shadows or light positions.
+	_contacts.multimesh.visible_instance_count=0
+	_flares.clear()
+	_portals.clear()
+	_visible_stacks.clear()
 	_stations.clear()
 	_warm.clear()
 	_panes.clear()
@@ -704,8 +711,10 @@ func overlay(canvas: Node2D,s: State) -> void:
 	_glow(canvas,s)
 	if canvas._build != "":
 		_preview(canvas,s)
-	elif canvas._target.has("p") and not (Water.active(s) and canvas._target.get("id")=="fish"):
-		_marker(canvas,interaction(canvas._target))
+	else:
+		if canvas._selection_visible():
+			_marker(canvas,interaction(canvas._target))
+		canvas._draw_markers()
 	if not _wood.is_empty(): _chop(canvas)
 	_fx.overlay(canvas,s,camera)
 
@@ -747,7 +756,7 @@ func _marker(c: Node2D,p: Vector2) -> void:
 		var arc := PackedVector2Array()
 		for i in 9: arc.append(project(p+Vector2.from_angle(j*PI/2+0.2+i*0.14)*0.52*pulse,0.035))
 		c.draw_polyline(arc,INK,4.5,true)
-		c.draw_polyline(arc,GOLD,2,true)
+		c.draw_polyline(arc,Waypoint.MINT,2,true)
 
 func _project_grid(s: State) -> void:
 	# The six-tile lattice is fixed while the cursor moves. Batch its faint

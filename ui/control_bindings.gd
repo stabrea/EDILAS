@@ -148,16 +148,15 @@ static func _device(panel: PanelContainer, data: Dictionary) -> void:
 	_pair(panel,"Jump in duels","Up" if touch else "Stick up")
 	for action: String in ["interact","next","attack","guard","dodge","heavy","switch","imprint"]:
 		var binding: String = names[action]
-		if touch and data.compact_touch and action in ["heavy","switch","imprint"]:
+		if touch and action in ["heavy","switch","imprint"]:
 			binding = "More › "+binding
 		_pair(panel,LABELS[action],binding)
 	_pair(panel,"Pause",names.pause)
 	if touch:
 		_hint(panel,"Slide diagonally to steer. Use your other thumb to strike.")
-		if data.compact_touch:
-			_hint(panel,"Find tools in Pause › Your life here.")
-		else:
-			_hint(panel,"Open tools from the bottom bar.")
+		_hint(panel,"Next cycles nearby targets. Use acts on the highlighted one.")
+		_hint(panel,"Swap changes weapons. Mark casts your spell or Imprint.")
+		_hint(panel,"Find tools in Pause › Your life here.")
 	else:
 		for action: String in ["map","inventory","journal"]:
 			_pair(panel,LABELS.get(action,action.capitalize()),names[action])

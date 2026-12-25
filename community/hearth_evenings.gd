@@ -4,6 +4,7 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Voices = preload("res://community/voices.gd")
 const Social = preload("res://community/social.gd")
+const Light = preload("res://community/hearth_lights.gd")
 const KEY := "hearth_pair_v1"
 const YEAR := 28
 const DUSK := 1080
@@ -140,6 +141,9 @@ static func entry(s:State,spouse:String) -> Dictionary:
 		hint="Read together"
 	elif _invited(s,r):
 		title=SEASONS[spouse][_season(s.day)%4][0]
+	elif r.visit!=s.day and Light.stage(s,r) in ["invite","answer","window","road"]:
+		title=Light.LINES[spouse].title
+		hint+="   ·   "+("A reply waits" if Light.stage(s,r)=="answer" else "By lamplight")
 	elif r.first:
 		title="Our keepsake"
 		hint+="   ·   Next anniversary in %d days"%(YEAR-(s.day-_anchor(s,r))%YEAR)
@@ -152,6 +156,8 @@ static func calendar(s: State, spouse: String) -> void:
 	var r:=_read(s,spouse)
 	if _years(s,r)>r.year and (s.day-_anchor(s,r))%YEAR==0:
 		s.notify("Your anniversary with %s   ·   Visit the farmhouse."%Voices.PEOPLE[spouse][0])
+	elif Light.read(s,r).get("night",-1)==s.day-1:
+		s.notify("%s has a story about last night’s lamp."%Voices.PEOPLE[spouse][0])
 	elif r.first==s.day-1 and r.first>0:
 		s.notify("%s left you a note at the hearth."%Voices.PEOPLE[spouse][0])
 
@@ -166,12 +172,15 @@ static func panel(s: State, spouse: String) -> Dictionary:
 	var story: Dictionary=STORIES[spouse]
 	var title: String=story.title
 	var years:=_years(s,r)
+	var stage:=Light.stage(s,r)
+	var light:Dictionary=Light.LINES[spouse]
 	var body: String
 	var back:="Return"
 	var plate: String=story.plate
 	if years>r.year:
 		title="Anniversary   ·   %d"%years
 		body=story.year
+		if stage=="remember":body+="\n"+Light.memory(s,r)
 		rows.append(s.row(_id(s,spouse,"together"),story.again,"+15 %s XP"%story.skill,"heart"))
 		rows.append(s.row(_id(s,spouse,"supper"),"Invite the neighbours to supper","+2 tavern renown","feast"))
 		back="Another day"
@@ -199,10 +208,28 @@ static func panel(s: State, spouse: String) -> Dictionary:
 		body="“Could we take a little time together tonight?”"
 		rows.append(s.row(_id(s,spouse,"visit"),season[1],"A quiet evening   ·   +20 stamina",story.icon))
 		back="Another night"
+	elif stage=="invite" and r.visit!=s.day:
+		title=light.title
+		body=light[r.kept]
+		rows.append(s.row(_id(s,spouse,"window"),"Light the window for us","+15 %s XP on your return"%story.skill,"lantern"))
+		rows.append(s.row(_id(s,spouse,"road"),"Shine it down the road","+15 friendship with "+Voices.PEOPLE[story.neighbor][0]+" on return","town"))
+		back="Another night"
+	elif stage in ["window","road"]:
+		title=light.title
+		body=light[stage]+"\nCome back tomorrow."
+	elif stage=="answer" and r.visit!=s.day:
+		title=light.title
+		var home:bool=Light.read(s,r).path=="window"
+		body=light["inside" if home else "outside"]
+		var neighbour:String=Voices.PEOPLE[story.neighbor][0]
+		rows.append(s.row(_id(s,spouse,"answer"),light.reply if home else "Write back to "+neighbour,
+				"+15 %s XP"%story.skill if home else "+15 friendship with "+neighbour,story.icon if home else "town"))
+		back="Decide later"
 	elif r.visit==s.day:
 		body=SEASONS[spouse][_season(s.day)%4][2]
 	else:
 		body=story[r.kept]
+		if stage=="remember":body+="\n"+Light.memory(s,r)
 		if r.ritual=="together":body+="\n"+str(story.reminder)
 		elif r.ritual=="supper":body+="\nHarold has kept the little table by the window for next year."
 	rows.append(s.row("back",back))
@@ -228,6 +255,14 @@ static func act(s: State, spouse: String, id: String) -> String:
 			else:
 				Social.reward(s,story.neighbor,15)
 			r.kept=verb
+		"window","road":
+			s.flags[Light.KEY]={"partner":spouse,"first":r.first,"kept":r.kept,"night":s.day,"path":verb,"reply":0}
+		"answer":
+			var d:=Light.read(s,r).duplicate()
+			d.reply=s.day
+			s.flags[Light.KEY]=d
+			if d.path=="window":s.award(story.skill,15)
+			else:Social.reward(s,story.neighbor,15)
 		"visit":
 			r.visit=s.day
 			s.stamina=minf(s.max_stamina,s.stamina+20.0)

@@ -3,6 +3,8 @@ extends RefCounted
 ## anchors or collision. The escort remains the only copy of a companion.
 const State = preload("res://core/state.gd")
 const Family = preload("res://community/household.gd")
+const Story = preload("res://community/hearth_evenings.gd")
+const Lantern = preload("res://pilgrimage3d/hearth_lantern.gd")
 const Figure = preload("res://pilgrimage3d/figures.gd")
 
 static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dictionary,panel_dt: float=0.0,evening:bool=false) -> void:
@@ -20,7 +22,22 @@ static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dict
 	if spouse and spouse!=s.companion and spouse!=escort:
 		var duty := "ledger" if s.minute>=1080 or s.minute<360 else "flowers" if spouse=="lily" else "polish"
 		var partner:=_guest(s,person,bodies,"kin_partner",spouse,Vector2(1.90,-1.03),t,still,duty,1.0,panel_dt)
-		if evening and partner:
+		var body:Dictionary=bodies.get("kin_partner",{})
+		var lamp:Lantern=body.get("lamp")
+		var scene:=""
+		if evening and partner and s.hp>0:
+			var pair:=Story._read(s,spouse)
+			if pair.visit!=s.day and not Story._invited(s,pair) and Story._years(s,pair)<=pair.year:
+				scene=Story.Light.stage(s,pair)
+				if scene=="remember":scene=Story.Light.read(s,pair).path
+		if scene!="":
+			if not lamp:
+				lamp=Lantern.new(spouse)
+				partner.add_child(lamp)
+				body.lamp=lamp
+			lamp.play(partner,scene,still,panel_dt)
+		elif lamp:lamp.hide()
+		if evening and partner and scene=="":
 			# The conversation faces the viewer. Glance at the token, then
 			# open a palm toward the viewer. No elapsed world time is spent.
 			var moment:=float(bodies.kin_partner.get("family_time",0.0))

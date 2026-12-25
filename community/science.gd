@@ -2,6 +2,7 @@ extends RefCounted
 ## Evidence is read from the active record. A survey stores its date and
 ## decision, never a copy of a fish, a battle, a texture or a reward bundle.
 const State = preload("res://core/state.gd")
+const MoonWalk = preload("res://world/moon_walk.gd")
 const Fishing = preload("res://journey/fishing.gd")
 const RiverArt = preload("res://journey/river_art.gd")
 const KEY := "field_studies"
@@ -316,6 +317,8 @@ func panel(s: State,page: String) -> Dictionary:
 	var body := _next(s,b)
 	if lab:
 		body = ("“I kept one lens from your grandmother’s broken spyglass.”" if b.rev==0 else "“Your first survey proved the speck could move.”" if b.surveys.size()>0 else "“One river plate, one trail print. Then we can read the sky.”")+"\n"+body
+		var request:=MoonWalk.offer(s,"research_lab",rows,"site:research_lab:%d:"%s.day)
+		if not request.is_empty():body=request if MoonWalk.pending(s) else request+"\n"+_next(s,b)
 	for rank: int in 3:
 		for id: String in PLATES:
 			var filed: bool = b.classified.has(id)
@@ -335,6 +338,9 @@ func act(s: State,id: String) -> String:
 	if not valid(s.flags) or s.hp<=0 or s.day<1 or s.day>2147483646: return ""
 	var b: Dictionary = s.flags.get(KEY,_blank())
 	if id.begins_with("tern:"):return _send(s,id)
+	var prefix:="site:research_lab:%d:"%s.day
+	if _at_lab(s) and id in [prefix+"reserve",prefix+"beacon"]:
+		return MoonWalk.act(s,id.trim_prefix(prefix))
 	var p := id.split(":")
 	if p.size()!=5 or p[0]!="study" or p[1]!=str(b.rev) or p[2]!=str(s.day) or not PLATES.has(p[3]): return ""
 	var kind := p[3]

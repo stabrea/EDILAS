@@ -6,6 +6,7 @@ const PathGuidance = preload("res://journey/path_guidance.gd")
 const State = preload("res://core/state.gd")
 const Session = preload("res://core/session.gd")
 const Archive = preload("res://core/archive.gd")
+const CopyBookmark = preload("res://sync/copy_bookmark.gd")
 const Transfer = preload("res://sync/transfer.gd")
 const WebTransfer = preload("res://sync/web_transfer.gd")
 const UpdateChecker = preload("res://updater/checker.gd")
@@ -49,6 +50,7 @@ var _download_version := 0
 var _install_after_download := false
 var _update_handoff := false
 var _update_installer_opened := false
+var _file_review:=preload("res://sync/record_review.gd").new()
 var _transfer_mode := ""
 var _transfer_slot := 1
 var _transfer_source := ""
@@ -73,6 +75,7 @@ var build := ""
 var cursor := Vector2i.ZERO
 var preview := ""
 var _choice := 0
+var _chosen_object: Dictionary = {}
 var _last_cell := Vector2i.MAX
 var _last_location := ""
 var _toast_location := ""
@@ -209,6 +212,7 @@ func _notification(what: int) -> void:
 		await music.shutdown()
 		get_tree().quit()
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
+		controls.lock()
 		if lan.active: lan.stop("Link closed while suspended.")
 		link_panel.release_touch()
 		couch.release()
@@ -219,6 +223,7 @@ func _notification(what: int) -> void:
 				_open("root:pause")
 			save(false)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		controls.lock()
 		if lan.active: lan.stop("Link closed on focus loss.")
 		link_panel.release_touch()
 		couch.release()
@@ -290,12 +295,14 @@ func _title() -> void:
 	backdrop.show()
 	backdrop.set_process(not controls.reduced)
 	hud.show()
-	_continue_preview = archive.continue_preview(_last_main_slot)
+	_continue_preview = CopyBookmark.preview(archive)
+	if _continue_preview.is_empty():_continue_preview=archive.continue_preview(_last_main_slot)
 	hud.show_title(not _continue_preview.is_empty(),controls.text_scale,str(_continue_preview.get("location","")))
 	hud.set_update_available(pages.update_available)
 
 func _activate() -> void:
 	s = session.s
+	CopyBookmark.choose(_home_archive,archive,s)
 	if archive == _home_archive:
 		_last_main_slot = s.slot
 	_last_save = s.elapsed
@@ -366,7 +373,7 @@ func _resume(clear_story: bool = true) -> void:
 func _open(route: String, replace: bool = false) -> void:
 	if route == "root:settings" and not replace and not stack.has(route):
 		_options_group = "Display"
-	if route != "root:transfer":
+	if route not in ["root:transfer","root:review_file"]:
 		_cancel_web_transfer()
 	if replace and not stack.is_empty():
 		stack.pop_back()
@@ -486,7 +493,10 @@ func _show() -> void:
 				pages.update_retained = _update_download.retained_paths()
 			pages.update_current_path = _update_path
 			pages.update_installer_active = _update_installer_opened
-		data = pages.make(s,page)
+		data = _file_review.panel() if route=="root:review_file" else pages.make(s,page)
+		if route=="root:load" and not s and _continue_preview.has("folder"):
+			data.body=""
+			data.rows.push_front(pages._preview.row("resume_copy","Resume imported journey",_continue_preview.location,"book"))
 		if route=="root:load" and not s and _lan_available():
 			# Keep record numbers and the existing first saved journey in place.
 			data.rows.insert(data.rows.size()-1,{"id":"go:root:visitor","label":"Join a friend",
@@ -661,10 +671,11 @@ func _select(id: String) -> void:
 		_dispatch(result,true)
 
 func _cancel_web_transfer() -> void:
+	_file_review.clear()
 	if _transfer_mode == "web_import":
 		_transfer_mode = ""
 		_web_transfer.cancel_pending()
-	elif _transfer_mode in ["android_import", "android_export"]:
+	elif _transfer_mode in ["android_import", "android_export", "single_file", "export_record", "import_record"]:
 		_transfer_mode = ""
 		if _transfer_dialog:
 			_transfer_dialog.hide()
@@ -714,20 +725,27 @@ func _transfer_dialog_cancelled() -> void:
 		_hide_transfer_keyboard.call_deferred(op)
 
 func _transfer_file_selected(uri: String) -> void:
-	if _transfer_mode not in ["android_import", "android_export"]:
+	if _transfer_mode not in ["android_import", "android_export", "single_file"]:
 		return
 	if s != null or stack.is_empty() or stack.back() != "root:transfer":
 		_transfer_mode = ""
 		return
 	var op := _transfer_mode
 	_transfer_mode = ""
-	_hide_transfer_keyboard.call_deferred(op)
-	if not uri.begins_with("content://"):
+	if op=="single_file":
+		var clean:=uri.simplify_path()
+		if OS.has_feature("mobile") or OS.has_feature("web") or not uri.is_absolute_path() or clean!=uri or uri.get_extension().to_lower()!="edilas" or uri.contains("://"):
+			_receipt="Choose an exported .edilas file."
+			_show()
+			return
+	else:
+		_hide_transfer_keyboard.call_deferred(op)
+	if op!="single_file" and not uri.begins_with("content://"):
 		_receipt = "Android picker did not return a document. Nothing was transferred."
 		_show()
 		return
 	var transfer := Transfer.new()
-	if op == "android_import":
+	if op in ["android_import","single_file"]:
 		var input := FileAccess.open(uri,FileAccess.READ)
 		if input == null:
 			_receipt = "Document cannot be read."
@@ -739,11 +757,10 @@ func _transfer_file_selected(uri: String) -> void:
 			var bytes := input.get_buffer(length)
 			var read_ok := bytes.size() == length and input.get_error() == OK
 			input.close()
-			var branch_name := "sync_branch_" + Crypto.new().generate_random_bytes(12).hex_encode()
-			if read_ok and transfer.import_bytes(bytes,branch_name,1):
-				_receipt = "Imported as a separate branch. Choose it below to play."
-			else:
-				_receipt = transfer.error if read_ok else "Incomplete document read. Nothing was imported."
+			_receipt=_file_review.stage(bytes,archive) if read_ok else "Incomplete document read. Nothing was imported."
+			if _receipt.is_empty():
+				_open("root:review_file")
+				return
 	else:
 		var bytes := transfer.read_record(_transfer_source,_transfer_slot)
 		if bytes.is_empty():
@@ -953,11 +970,20 @@ func _update_action(action: String) -> void:
 	_update_refresh()
 
 func _load_main_record(slot: int, direct: bool = false) -> void:
-	var loaded := archive.resume_preview(_continue_preview) if direct else archive.read_slot(slot)
+	var origin:=archive
+	if direct and _continue_preview.has("folder"):
+		origin=CopyBookmark.open(_home_archive,_continue_preview)
+		if not origin:
+			_receipt="This copy changed. Choose it again under Transfer records."
+			_open("root:load")
+			return
+	var loaded := origin.resume_preview(_continue_preview) if direct else origin.read_slot(slot)
 	if not loaded:
-		_receipt = archive.error
+		_receipt = origin.error
 		_open("root:load")
 		return
+	archive=origin
+	pages.archive=origin
 	session.restore(loaded)
 	_activate()
 	hud.toast(archive.warning)
@@ -1038,7 +1064,22 @@ func _root(id: String) -> void:
 		"mac_update":
 			_open_mac_update()
 			return
+		"confirm_copy":
+			if s!=null or stack.is_empty() or stack.back()!="root:review_file":return
+			_receipt=_file_review.accept(id)
+			if not _receipt.is_empty():_back()
+			return
+		"single_file":
+			if s!=null or stack.is_empty() or stack.back()!="root:transfer" or not _transfer_mode.is_empty() or OS.has_feature("mobile") or OS.has_feature("web"):return
+			_transfer_mode="single_file"
+			_transfer_dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
+			_transfer_dialog.filters=PackedStringArray(["*.edilas ; EDILAS"])
+			_transfer_dialog.current_file=""
+			_transfer_dialog.title="Choose an EDILAS save file"
+			_transfer_dialog.popup_centered_ratio(0.8)
+			return
 		"import_record", "export_record", "export_branch":
+			_transfer_dialog.clear_filters()
 			if s != null or (OS.has_feature("mobile") and not OS.has_feature("android") and not OS.has_feature("web")):
 				_receipt = "Manual transfer is unavailable here."
 				_show()
@@ -1078,6 +1119,10 @@ func _root(id: String) -> void:
 				_transfer_dialog.current_file = "EDILAS-pilgrimage.edilas" if OS.has_feature("android") and exporting else ""
 				_transfer_dialog.title = "Choose a document" if OS.has_feature("android") else ("Choose an export parent folder" if exporting else "Choose the folder containing pilgrimage.edilas")
 				_transfer_dialog.popup_centered_ratio(0.8)
+			return
+		"resume_copy":
+			if not s and stack.back()=="root:load" and _continue_preview.has("folder"):
+				_load_main_record(_continue_preview.slot,true)
 			return
 		"open_transfer":
 			if s != null or not value.begins_with("sync_branch_") or not value.is_valid_ascii_identifier():
@@ -1205,6 +1250,10 @@ func _command(id: String) -> void:
 	var value := id.get_slice(":",1)
 	_resume()
 	match kind:
+		"land":
+			if not session.land_on_lys():hud.toast("Dock at Lys and finish Skywatch before landing.")
+			_target()
+			_render(0)
 		"back_room":
 			session.back_room()
 			_target()
@@ -1260,6 +1309,7 @@ func _map() -> void:
 	atlas.open_map(s,session.world,target_id,objective,controls.text_scale)
 
 func _pin(id: String) -> void:
+	_choice=0
 	s.flags.pin = id
 	_resume()
 
@@ -1279,6 +1329,9 @@ func _target() -> void:
 	if s == null or s.mode == "arena":
 		targets.clear()
 		target = {}
+		_choice = 0
+		_chosen_object = {}
+		touch.set_target_count(0)
 		return
 	var cell := Vector2i(s.pos.round())
 	if _last_cell != cell or _last_location != s.place:
@@ -1286,7 +1339,14 @@ func _target() -> void:
 		_last_cell = cell
 		_last_location = s.place
 	targets = session.candidates()
+	touch.set_target_count(targets.size())
+	# Turning can change the proximity order without leaving the cell.
+	# Keep the deliberately chosen object until it leaves reach.
+	if _choice != 0 and not _chosen_object.is_empty():
+		var index := targets.find(_chosen_object)
+		_choice = maxi(0,index)
 	target = targets[_choice % targets.size()] if targets.size() else {}
+	_chosen_object = target if _choice != 0 else {}
 
 func _action(id: String) -> void:
 	if not stack.is_empty() or atlas.visible:
@@ -1326,8 +1386,12 @@ func _action(id: String) -> void:
 			if not target.is_empty():
 				_dispatch(session.eco.timber.use(session,target))
 		"next":
-			_choice += 1
 			_target()
+			if targets.size()>1:
+				_choice = (_choice+1)%targets.size()
+				target = targets[_choice]
+				_chosen_object = target if _choice else {}
+				_teach_control("next")
 		"map": _map()
 		"quick": save()
 		_:
@@ -1335,6 +1399,9 @@ func _action(id: String) -> void:
 				_dispatch(Pages.LINKS[id])
 
 func _input(event: InputEvent) -> void:
+	# A release over a GUI control must end a physical attack as well.
+	if event is InputEventMouseButton and (not event.pressed or event.canceled):
+		controls.pointer(event)
 	if _quitting:
 		return
 	if link_panel.visible:
@@ -1404,7 +1471,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and not event.pressed:
 		_ignore_pointer = false
 	if build:
-		if event is InputEventMouseMotion:
+		if event is InputEventMouseMotion and event.device!=InputEvent.DEVICE_ID_EMULATION:
 			cursor = Vector2i(field.unproject(event.position).round())
 			_preview()
 		if event.is_action_pressed("ed_imprint"):
@@ -1430,9 +1497,15 @@ func _input(event: InputEvent) -> void:
 			return
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not s or not stack.is_empty() or folio.visible or atlas.visible or s.mode == "arena":
+	if not s or not stack.is_empty() or folio.visible or atlas.visible or not _app_focused:
 		return
-	if event is InputEventMouseButton and event.pressed:
+	if event is InputEventMouseButton and event.pressed and not event.canceled:
+		# Keep deliberate taps on nearby world objects. An emulated click
+		# must never steer combat, place a block or fall through the pad.
+		var synthetic := event.device == InputEvent.DEVICE_ID_EMULATION
+		if synthetic and (build or touch.owns_point(event.position)):return
+		if not build and not synthetic:controls.pointer(event)
+		if s.mode=="arena":return
 		if build:
 			if event.button_index == MOUSE_BUTTON_LEFT:
 				cursor = Vector2i(field.unproject(event.position).round())
@@ -1464,6 +1537,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				_ignore_pointer = true
 				_dispatch(session.eco.timber.use(session,hit))
 
+func _teach_control(action:String)->void:
+	if not controls.touch or not s or s.mode=="arena" or build or not s.flags.get("hints",true):return
+	var flag:="learned_control_"+action
+	if s.flags.get(flag,false):return
+	var tip:=""
+	match action:
+		"switch":tip="Swap switches between weapons in your pack."
+		"imprint":tip="Mark casts your spell. See Mark › Field magic."
+		"next":tip="Next highlights another target. Tap Use to interact."
+		_:return
+	s.flags[flag]=true
+	hud.teach(tip)
+
 func _physics_process(dt: float) -> void:
 	if _quitting:
 		return
@@ -1477,6 +1563,8 @@ func _physics_process(dt: float) -> void:
 	var command := controls.read(move,aim,click)
 	if Session.Bath.bathing(s): command={"move":Vector2.ZERO}
 	couch.step(s,field,dt)
+	if command.get("switch",false):_teach_control("switch")
+	if command.get("imprint",false):_teach_control("imprint")
 	var response := session.step(dt,command)
 	session.eco.timber.step(session,dt)
 	if s.mode != "arena" and Engine.get_physics_frames() % 15 == 0 and hud.quiet():
@@ -1509,10 +1597,19 @@ func _process(dt: float) -> void:
 	if controls.compact_touch != compact_input:
 		_apply()
 	music.update(s,not stack.is_empty() or atlas.visible)
+	touch.set_arena_mode(s!=null and s.mode=="arena")
 	touch.set_build_mode(not build.is_empty())
 	touch.set_active(touch_platform and _app_focused and s != null and stack.is_empty() and not atlas.visible)
 	if s:
 		_render(dt)
+
+static func short_target(candidate:Dictionary,fallback:String)->String:
+	match candidate.id:
+		"home":return "Farmhouse"
+		"well":return "Haven’s well"
+		"hearth":return "Hearth"
+		"workbench":return "Joiner’s bench" if candidate.get("name","").contains("Joiner") else fallback
+	return fallback
 
 func _draw_arena() -> void:
 	if s and s.mode == "arena":
@@ -1574,6 +1671,7 @@ func _render(dt: float) -> void:
 	field.refresh(s,target,build,cursor,preview == "",controls.reduced)
 	couch.draw(s,field,controls.reduced)
 	if not free:
+		field.set_guidance({},false)
 		return
 	while not s.messages.is_empty():
 		hud.toast(s.messages.pop_front())
@@ -1585,7 +1683,7 @@ func _render(dt: float) -> void:
 	if warning.is_empty(): warning = session.eco.status(s)
 	elif s.exposure>70: warning+=" · Exposure %d%%"%roundi(s.exposure)
 	var objective := session.story.objective(s)
-	var track: String = s.flags.get("pin","")
+	var track: String = s.flags.get("pin","") if s.mode=="field" else ""
 	if track == "":
 		track = session.story.target(s)
 	if s.mode == "shadow_field":
@@ -1601,6 +1699,10 @@ func _render(dt: float) -> void:
 				var route:=Session.Crossings.RainRoute.objective(s)
 				track=route[0]
 				objective=route[1]
+			if s.place=="moon_walk" or (s.place in ["skyline","starport"] and Session.Crossings.MoonWalk.pending(s)):
+				var lead:=Session.Crossings.MoonWalk.objective(s)
+				track=lead[0]
+				objective=lead[1]
 			if s.place=="starport":
 				title = Session.Crossings.SKIES[s.flags.get("sky_destination",0)]
 				if Session.Watch.active(s):
@@ -1622,9 +1724,10 @@ func _render(dt: float) -> void:
 		if session.beyond.status(s) != "":
 			objective += "   ·   " + session.beyond.status(s)
 	var destination := session.world.lookup(track)
+	field.set_guidance(destination,free,controls.text_scale)
 	var vector := Vector2.ZERO
 	if destination:
-		vector = field.project(Vector2(destination.p)) - field.project(s.pos)
+		vector = field.interaction_point(destination) - field.project(s.pos)
 		if s.mode == "field" and s.flags.get("pin","") != "":
 			objective = "Pinned  ·  " + destination.name
 		var distance := ceili(s.pos.distance_to(Vector2(destination.p)))
@@ -1649,10 +1752,14 @@ func _render(dt: float) -> void:
 		vector = Vector2.ZERO
 	elif target:
 		var verb: String = session.eco.timber.label(s) if target.id=="tree" else target.name
+		if controls.touch:
+			verb=short_target(target,verb)
 		if target.id=="bed" and Homelife.quilt(s)>0:
 			verb = Homelife.QUILTS[Homelife.quilt(s)]+" bed"
 		prompt = "%s    %s" % [_keys.interact,verb]
-		if targets.size() > 1:
+		if targets.size() > 1 and controls.touch:
+			prompt += "   %d/%d"%[_choice%targets.size()+1,targets.size()]
+		elif targets.size() > 1:
 			prompt += "     ·     %s  %d/%d" % [_keys.next,_choice%targets.size()+1,targets.size()]
 	if s.battle.aggro and warning == "":
 		warning = "Watch the marked ground." if controls.touch else "%s strike   ·   %s guard   ·   %s roll" % [_keys.attack,_keys.guard,_keys.dodge]
@@ -1666,6 +1773,17 @@ func _render(dt: float) -> void:
 	hud.refresh(s,title,vector,objective,prompt,warning,dt)
 	hud.relief.sync(s,session.world,track,hud._region,hud._mobile,controls.reduced,
 		field.use_3d and not hud._compact and build.is_empty() and not hud._alert.visible,hud._text)
+	var avoid := field.marker_exclusions
+	avoid.clear()
+	if destination and touch_platform:
+		avoid.append(hud._status)
+		avoid.append(hud._region)
+		for control: Control in [hud._task,hud._text,hud._alert,hud._prompt,hud.relief]:
+			if control.visible:avoid.append(control.get_rect())
+		for id: String in touch.visible_ids():
+			avoid.append(touch.button_rect(id))
+		var pad := touch.button_rect("left").merge(touch.button_rect("right"))
+		avoid.append(pad)
 
 func _lan_available() -> bool:
 	if OS.has_feature("android") and _preview_build() and not OS.has_feature("edilas_lantern"):

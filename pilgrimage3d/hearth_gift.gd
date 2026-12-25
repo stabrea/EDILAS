@@ -18,6 +18,7 @@ var _choice := ""
 var _kept := ""
 var _ritual := ""
 var _letter := false
+var _light := ""
 
 func _init() -> void:
 	position=Vector3(2.369,.780,.199)
@@ -36,8 +37,10 @@ func sync(s: State,_reduced: bool,_dt: float) -> void:
 	visible=r.first>0
 	if not visible:return
 	var letter: bool=r.first<s.day and r.kept==""
-	if _partner==spouse and _kept==r.kept and _choice==r.choice and _ritual==r.ritual and _letter==letter:
+	var path:String=Story.Light.read(s,r).get("path","") if s.flags.has(Story.Light.KEY) else ""
+	if _light==path and _partner==spouse and _kept==r.kept and _choice==r.choice and _ritual==r.ritual and _letter==letter:
 		return
+	_light=path
 	_partner=spouse
 	_kept=r.kept
 	_choice=r.choice
@@ -67,6 +70,14 @@ func sync(s: State,_reduced: bool,_dt: float) -> void:
 		else:
 			for x:float in [-.072,0.,.072]:
 				m.pot(Vector3(x,.016,.181),Vector3(.017,.012,.004),GOLD,8)
+	if _light!="":
+		# A pair of small lights on the frame, facing in or out.
+		for side:float in [-1.,1.]:
+			var x:=side*.121
+			var p:=Vector3(x,.024,.119)
+			m.tube(p,p+Vector3.UP*.099,.022,.018,JADE if _light=="road" else RED,8)
+			m.pot(p+Vector3.UP*.114,Vector3(.016,.031,.016),GOLD,8)
+			m.tube(p+Vector3.UP*.085,p+Vector3.UP*.093,.022,.022,CREAM,8)
 	_piece.mesh=m.timber.finish()
 
 func _ring(m:Batch,center:Vector3,r:float,width:float,tint:Color)->void:

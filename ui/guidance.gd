@@ -14,12 +14,14 @@ static func cue(s: State, key: Dictionary, gamepad: bool, touch: bool = false) -
 		if s.place == "tavern":
 			return _once(s,"inn","Cook at the stove, then list a dish at Harold’s counter.")
 		if s.place == "home" and s.story.get("ember",false):
-			return _once(s,"return","The bottom door leads outside. Your stove and chest are here whenever you return.")
+			return _once(s,"return","Leave by the bottom door. Your chest and stove are here.")
 	elif s.mode == "field":
 		if s.elapsed < 12.0 and not _seen(s,"wake"):
-			return _once(s,"wake",("Drag the left pad" if touch else ("Left stick" if gamepad else "Arrow keys")) + " to move. Follow the gold arrow. %s opens your map." % key.map)
+			if touch:
+				return _once(s,"wake","Drag the left pad to move. Follow the gold diamond.")
+			return _once(s,"wake",("Left stick" if gamepad else "Arrow keys") + " to move. Follow the gold arrow. %s opens your map." % key.map)
 		if s.story.get("water",false) and s.story.get("ember",false) and not s.story.clears.has(0):
-			return _once(s,"meal","Cook a stew at the farmhouse or tavern. Eat it for strength or sell it to a guest.")
+			return _once(s,"meal","Cook stew at home or the tavern. Eat it or serve a guest.")
 		if s.chapter >= 2 and s.region == 0:
 			return _once(s,"mine","The old lift is working. Nell needs a witness below the fifth floor.")
 		if s.level >= 3 and s.mark.points >= 3:

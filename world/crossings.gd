@@ -1,5 +1,6 @@
 extends RefCounted
 ## Optional crossings are destinations, never a way around a chapter gate.
+const MoonWalk = preload("res://world/moon_walk.gd")
 const RainRoute = preload("res://world/rain_route.gd")
 const Council = preload("res://community/briar_council.gd")
 const Transit = preload("res://world/transit.gd")
@@ -11,10 +12,11 @@ const PLACES := {
 	"academy":["Haven Academy","Practice your timing and study with Tavi.","book"],
 	"rainmarket":["Rainmarket","Mend the night bus beacon by the canal.","lightning"],
 	"skyline":["Skyline","Find the research lab under the elevated railway.","lightning"],
-	"starport":["The Observatory","Read the sky and fly to two other worlds.","moon"],
+	"starport":["The Observatory","Fly to Lys to explore the ice, or survey Orison.","moon"],
 	"hours_palace":["Palace of Borrowed Hours","Ask Nerez what a second life costs.","mark"]
 }
 const STOPS := {
+	"moon_walk":[["ice_fault","Echo fault"],["veil_nest","Veilwing roost"],["lens_pole","Survey lens"]],
 	"bathhouse":[["cold_cistern","Rain cistern"],["shower","Cedar shower"],["linen_cupboard","Linen and herbs"]],
 	"clinic":[["ward_bed","Infirmary cot"],["clinic_desk","Clinic desk"],["apothecary","Apothecary"]],
 	"academy":[["practice","Training dummy"],["classmate","Tavi’s desk"],["blackboard","Arcane blackboard"]],
@@ -32,6 +34,7 @@ static func can_depart(s: State) -> bool:
 	return s!=null and s.mode=="field" and s.region==0 and s.hp>0 and s.pos.length_squared()<=144.0 and not s.battle.get("aggro",false)
 
 static func title(place: String) -> String:
+	if place=="moon_walk":return "Lys · Echo Basin"
 	return PLACES[place][0] if PLACES.has(place) else place.capitalize()
 
 static func station(s: State,id: String) -> String:
@@ -122,12 +125,18 @@ func panel(s: State,page: String) -> Dictionary:
 				body="The ink forms a single instruction. A life borrowed here can be returned beneath the roots of Yggdrasil."
 			"shuttle":
 				body="Now docked at "+SKIES[s.flags.get("sky_destination",0)]+"."
+				if s.flags.get("sky_destination",0)==1:
+					rows.append(s.row(stamp+"land","Land in Echo Basin","Investigate the call beneath the ice.","moon"))
 				for i: int in 3:
 					if i!=s.flags.get("sky_destination",0):
 						rows.append(s.row(stamp+"fly%d"%i,"Fly to "+SKIES[i],"View the sky and survey new signals","waystone"))
 			"telescope":
 				body=["The blue light below is home. The narrow gold line is the old road, still lit.","There is frost on the dark side of Lys, and a repeating pulse beneath it.","Something under the rings of Orison has answered the telescope’s tracking beam."][s.flags.get("sky_destination",0)]
 				rows.append(s.row("close","Watch the sky","","day"))
+		if s.place=="moon_walk":
+			body=MoonWalk.offer(s,page,rows,stamp)
+			for stop:Array in STOPS[s.place]:
+				if stop[0]==page:heading=stop[1]
 		if s.place=="rainmarket":
 			body=RainRoute.offer(s,page,rows,stamp)
 			for stop:Array in STOPS[s.place]:
@@ -158,6 +167,8 @@ func act(s: State,id: String) -> String:
 	for row: Dictionary in panel(s,page).rows:
 		if row.id==id: available=true
 	if not available:return ""
+	if s.place=="moon_walk":return MoonWalk.act(s,args[3])
+	if page=="shuttle" and args[3]=="land":return "do:land"
 	if s.place=="rainmarket":return RainRoute.act(s,args[3])
 	if args[3] in Council.VERBS:return Council.act(s,args[3])
 	var ok:=true
