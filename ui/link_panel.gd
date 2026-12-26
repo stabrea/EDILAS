@@ -46,6 +46,9 @@ var _status := ""
 var _scale := 1.0
 var _focus_serial := 0
 var _pending := false
+var _expiry: Label
+var _copy: Button
+var _seconds := -1
 
 func _init() -> void:
 	hide()
@@ -80,6 +83,7 @@ func _using_relay() -> bool:
 
 func _relay_form()->Control:
 	var hosting:=_mode=="share_online"
+	if not hosting:_add_paste()
 	_label(_body,"Your relay server",LIGHT)
 	address=_edit(_body,"Relay domain","play.example.org",253)
 	address.virtual_keyboard_type=LineEdit.KEYBOARD_TYPE_URL
@@ -105,11 +109,62 @@ func _remote()->void:
 	relay_requested.emit(address.text.strip_edges().to_lower(),offer,invite)
 	_unlock.call_deferred()
 
-func _copy_ticket()->void:
-	if _using_relay() and _link.hosting and _link.active and not _link.linked and Link.Route.valid_ticket(_link.code):
-		DisplayServer.clipboard_set(_link.code)
-		notice.text="Invite copied. Share it privately before it expires."
-		notice.show()
+# Plain text invitations are deliberately inert. Only a user pressing
+# Paste reads the clipboard. Only a separate Join submits a reviewed form.
+static func parse_invitation(value: String, relay: bool) -> Dictionary:
+	if value.length()>320:return {}
+	var fields := value.strip_edges().split(" ",false)
+	if fields.size()!=4 or fields[0]!="EDILAS":return {}
+	var server := fields[2].to_lower()
+	var ticket := fields[3].to_lower()
+	if relay:
+		if fields[1]!="RELAY" or not Link.Route.valid_domain(server) or not Link.Route.valid_ticket(ticket):return {}
+	elif fields[1]!="LAN" or not Link.private_ip(server) or not _valid_code(ticket):return {}
+	return {"server":server,"ticket":ticket}
+
+func _invitation() -> String:
+	if not visible or _mode!="host" or not _link is Link or _link.invitation_seconds()<=0:return ""
+	var relay := _using_relay()
+	var value := "EDILAS %s %s %s"%["RELAY" if relay else "LAN",_link.address,_link.code]
+	return "" if parse_invitation(value,relay).is_empty() else value
+
+func _copy_ticket() -> void:
+	var value := _invitation()
+	if value.is_empty() or not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):return
+	DisplayServer.clipboard_set(value)
+	notice.text="Address and code copied. Share privately."
+	notice.show()
+
+func _add_paste() -> void:
+	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		_button(_body,"Paste invitation","book",_paste)
+
+func _paste() -> void:
+	if visible and _mode in ["request","join_online"] and not _link.active and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		_fill_invitation(DisplayServer.clipboard_get())
+
+func _fill_invitation(value: String) -> bool:
+	if not visible or _pending or _mode not in ["request","join_online"] or _link.active:return false
+	var relay := _mode=="join_online"
+	var pair := parse_invitation(value,relay)
+	notice.show()
+	if pair.is_empty():
+		notice.text="Use a full %s invitation."%("relay" if relay else "LAN")
+		return false
+	address.text=pair.server
+	code.text=pair.ticket
+	_edited("")
+	notice.text="Check the %s before joining."%("server" if relay else "address")
+	scroll.scroll_vertical=0
+	return not submit.disabled
+
+func _clock() -> void:
+	if not is_instance_valid(_expiry) or not _link is Link:return
+	var left: int = _link.invitation_seconds()
+	if left==_seconds:return
+	_seconds=left
+	_expiry.text="Expires in %d:%02d"%[left/60,left%60] if left else "Invitation expired"
+	if is_instance_valid(_copy):_copy.disabled=left<=0
 
 func _state() -> String:
 	if _using_relay() and _link.hosting and not _link.linked and _link.code=="":return "waiting_relay"
@@ -139,6 +194,7 @@ func refresh() -> void:
 		_identity = state
 		_mode = state
 		_rebuild()
+	_clock()
 	if _status!=str(_link.status):
 		_status = str(_link.status)
 		notice.text = _status
@@ -169,6 +225,9 @@ func _clear() -> void:
 	submit = null
 	radar = null
 	_pending = false
+	_expiry = null
+	_copy = null
+	_seconds = -1
 	rows.clear()
 
 func _place() -> void:
@@ -396,6 +455,7 @@ func _rebuild() -> void:
 			focus = picker if not picker.disabled else back
 			_button(_body,"Refresh addresses","return",_choose.bind("offer"))
 		"request":
+			_add_paste()
 			_label(_body,"Host address",LIGHT)
 			address = _edit(_body,"Host IPv4 address","192.168.1.12",15)
 			_label(_body,"Six-digit code",LIGHT)
@@ -412,10 +472,13 @@ func _rebuild() -> void:
 				if _using_relay():
 					_label(_body,str(_link.address),LIGHT,17)
 					_label(_body,str(_link.code),GOLD,18)
-					if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-						_button(_body,"Copy invitation","book",_copy_ticket)
 				else:
 					_label(_body,str(_link.address)+"   ·   "+str(_link.code),GOLD,24)
+				if _link is Link:
+					_expiry=_label(_body,"",MINT,17)
+					if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+						_copy=_button(_body,"Copy invitation","book",_copy_ticket)
+					_clock()
 			else:
 				_label(_body,"Your companion is here",LIGHT,20)
 			_label(_body,"Resume to start moving. The link stays open until you disconnect.",MIST)

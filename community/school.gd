@@ -50,7 +50,7 @@ static func _here(s: State, id: String) -> bool:
 	if s.hp<=0 or s.battle.get("aggro",false): return false
 	if id=="harold":
 		return s.mode=="room" and s.place=="tavern" and (s.near("bar") or s.near("harold"))
-	return s.mode=="field" and s.region==0 and (s.near(id) or s.companion==id)
+	return s.mode=="field" and s.region==0 and (s.near(id) or Social.Party.travelling(s,id))
 
 static func _done(s: State, id: String) -> bool:
 	match id:
@@ -98,7 +98,7 @@ static func _class(s: State, d: Dictionary, id: String) -> Dictionary:
 	else:
 		match id:
 			"marcus":
-				if near and s.companion!="marcus" and not s.flags.get("injured",false):
+				if near and Social.can_spar(s):
 					rows.append(s.row(_ticket(s,d,"spar",id),"Spar with Marcus","First to two guard breaks.","sword"))
 			"garrett":
 				if s.mode=="field" and s.near("furnace"):
@@ -159,7 +159,7 @@ func act(s: State, id: String) -> String:
 		s.sound("level")
 		return ""
 	if key not in TEACHERS or d.credits.has(key) or not _here(s,key): return ""
-	if verb=="spar" and key=="marcus" and s.companion!="marcus" and not s.flags.get("injured",false) and not _done(s,key):
+	if verb=="spar" and key=="marcus" and Social.can_spar(s) and not _done(s,key):
 		return "do:rematch:marcus"
 	if verb not in ["share","shift"] or d.last==s.day or not _done(s,key): return ""
 	if verb=="shift" and not s.trade({}, {}, 8): return ""

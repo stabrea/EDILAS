@@ -28,7 +28,7 @@ const CYCLES := [
 		"opening":"The plans for a workshop are chalked under the square. Each time you try to count its doors you find your own front step under your feet.",
 		"middle":"Beyond the seventh door, a girl kneels over a tray of sand. Three children sit with her. They are making their first world. Around them are the bent heads of the people who taught the girl. You cannot see where the circle ends.",
 		"choice":"A thousand worlds begin as bright chips under the carpenter’s plane. The girl holds one up and you recognise Haven by the bend in the road.\n\n“We teach the next ones what we were taught. Each world gets a test. Each test gets one Chosen. You’ve had a little practice. What should I teach them instead?”",
-		"a":["Pass the chalk round", "Many hands   •   +20% power with a companion", "A child draws a way to the next world. Somebody there draws the first inch from their side. Soon it will take an entire street to lead a single traveller home.",{"power":0.2}],
+		"a":["Pass the chalk round", "Many hands   •   +20% power with a companion outside the arena", "A child draws a way to the next world. Somebody there draws the first inch from their side. Soon it will take an entire street to lead a single traveller home.",{"power":0.2}],
 		"b":["Leave the next page blank", "First mark   •   +15 points of quality chance", "She sets the chalk on the sill. Somewhere a child whose hand should have begun burning this morning has slept through breakfast. By lunch there are a thousand of them.",{"quality":0.15}]
 	}
 ]
@@ -124,6 +124,6 @@ static func bonus(s: State, key: String) -> float:
 	var amount := 0.0
 	if not log.dream_choice.is_empty():
 		amount += float(DREAMS[log.dream][log.dream_choice][3].get(key,0.0))
-	if not log.answer.is_empty() and (s.cycle < 3 or key != "power" or s.companion != ""):
+	if not log.answer.is_empty() and (s.cycle < 3 or key != "power" or (s.mode != "arena" and s.companion != "")):
 		amount += float(CYCLES[clampi(s.cycle-1,0,2)][log.answer][3].get(key,0.0))
 	return amount

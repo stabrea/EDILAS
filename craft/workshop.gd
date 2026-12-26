@@ -1,6 +1,7 @@
 extends RefCounted
 
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const Book = preload("res://craft/book.gd")
 const Stock = preload("res://craft/stock.gd")
 const Gear = preload("res://craft/gear.gd")
@@ -8,9 +9,22 @@ const Build = preload("res://craft/building.gd")
 const Nutrition = preload("res://journey/nutrition.gd")
 const TOWN_FURNACE := Vector2i(7, -1)
 const BAR := "tavern:brew"
+const READY_EPSILON := 0.00001
 
-static func nearby(s: State, p: Vector2i) -> bool:
-	return s.mode == "field" and s.pos.distance_to(Vector2(p)) <= 2.1
+const PUBLIC := {"campfire":Vector2i(-1,4),"workbench":Vector2i(-4,4)}
+
+static func nearby(s: State, p: Vector2i, reach: float = 2.1) -> bool:
+	if s.mode != "field" or s.pos.distance_to(Vector2(p)) > reach:
+		return false
+	if s.blocks.is_empty():return true
+	# Sharing a work surface across a counter is intentional. A closed
+	# wall between the pilgrim and the work surface blocks access.
+	var origin := Vector2i(s.pos.round())
+	for i:int in range(1,10):
+		var cell:=Vector2i(s.pos.lerp(Vector2(p),i*.1).round())
+		if cell!=origin and cell!=p and "wall" in s.blocks.get(cell,[]):
+			return false
+	return true
 
 # A queue is tied to a physical station, never to a recipe tab. Field jobs
 # continue when we leave. Room positions never alias overworld coordinates.
@@ -26,14 +40,14 @@ static func station_key(s: State, kind: String, requested: Variant = null) -> Va
 	if s.mode != "field":
 		return null
 	if requested is Vector2i:
-		if kind == "furnace" and requested == TOWN_FURNACE and s.pos.distance_to(Vector2(TOWN_FURNACE)) <= 2.4:
+		if kind == "furnace" and requested == TOWN_FURNACE and nearby(s,TOWN_FURNACE,2.4):
 			return TOWN_FURNACE
 		if nearby(s, requested) and kind in s.blocks.get(requested, []):
 			return requested
 		return null
 	var closest: Variant = null
 	var distance := 2.11
-	if kind == "furnace" and s.pos.distance_to(Vector2(TOWN_FURNACE)) <= 2.4:
+	if kind == "furnace" and nearby(s,TOWN_FURNACE,2.4):
 		distance = s.pos.distance_to(Vector2(TOWN_FURNACE))
 		closest = TOWN_FURNACE
 	var center := Vector2i(s.pos.round())
@@ -48,7 +62,7 @@ static func station_key(s: State, kind: String, requested: Variant = null) -> Va
 	if closest != null:
 		return closest
 	# Only the public workbench and campfire use immediate field recipes.
-	return kind if kind in ["workbench", "campfire"] else null
+	return kind if PUBLIC.has(kind) and nearby(s,PUBLIC[kind],2.4) else null
 
 static func _prepare(s: State, id: String, batch: Variant, season: bool, requested: Variant) -> Dictionary:
 	if not Book.RECIPES.has(id) or not Stock.valid_amount(batch) or batch > 99:
@@ -107,9 +121,16 @@ static func _prepare(s: State, id: String, batch: Variant, season: bool, request
 static func _record(s: State, job: Dictionary) -> void:
 	var id: String = job.id
 	var meal := Book.MEALS.has(id)
+	if job.done:
+		# Cooking transforms the ingredients. Finished drinks age at the station.
+		job.erase("food_lots")
+		Food.credit(job,Food.receipt(s.day,{},job.output))
 	s.craft.mastery[id] = int(s.craft.mastery.get(id, 0)) + int(job.batch)
 	s.craft.finished += 1
-	s.sound("pour" if job.station == "brew" else ("cook" if meal else "craft"))
+	# Several identical orders can finish in a single overnight jump.
+	var cue := "pour" if job.station == "brew" else ("cook" if meal else "craft")
+	if not job.done or cue not in s.sounds:
+		s.sound(cue)
 	s.award("cooking" if meal else "crafting", 5 * int(job.batch))
 
 # Accepted requests are numbered. Repeated frame input cannot spend twice.
@@ -122,6 +143,8 @@ static func make(s: State, id: String, batch: Variant, season: bool, token: int,
 		s.notify(job.error)
 		return false
 	var queued := int(job.seconds) > 0
+	if queued:
+		Food.credit(job,Food.receipt(s.day,s.flags,job.inputs))
 	if not s.trade(job.inputs, {} if queued else job.output):
 		s.notify("Check ingredients and pack space.")
 		return false
@@ -129,7 +152,7 @@ static func make(s: State, id: String, batch: Variant, season: bool, token: int,
 	if queued:
 		s.craft.jobs[job.key] = job
 		s.sound("craft")
-		s.notify("Started %s. Return in %ds." % [Stock.list(job.output), job.seconds])
+		s.notify("Started %s  ·  %ds. Travel and sleep count." % [Stock.list(job.output), job.seconds])
 	else:
 		s.craft.collected += int(job.output.values()[0])
 		_record(s, job)
@@ -148,11 +171,15 @@ static func collect(s: State, key: Variant, cancel: bool) -> bool:
 		if job.done:
 			s.notify("Already finished. Collect the result.")
 			return false
-		if not s.trade({}, job.inputs):
+		# Keep failed refunds atomic, even when an ingredient expired mid-order.
+		var refund := job.duplicate(true)
+		var totals := {"risk":0,"lost":0}
+		Food.expire(s.day,refund,refund.inputs,totals)
+		if not Stock.trade(s,{},refund.inputs,0,Food.receipt(s.day,refund,refund.inputs)):
 			s.notify("Make room for all the ingredients first.")
 			return false
 		s.craft.jobs.erase(key)
-		s.notify("Batch canceled. All ingredients returned.")
+		s.notify("Batch canceled. All ingredients returned." if totals.lost==0 else "Batch canceled. %d spoiled during brewing."%totals.lost)
 		return true
 	if not job.done:
 		s.notify("Still working. Leave menus to resume time.")
@@ -168,6 +195,8 @@ static func collect(s: State, key: Variant, cancel: bool) -> bool:
 		return false
 	if not registry.is_empty():
 		s.craft.gear = registry
+	Food.credit(s.flags,Food.receipt(s.day,job,{item:amount}))
+	Food.debit(job,{item:amount})
 	s.craft.collected += amount
 	if job.output.is_empty():
 		s.craft.jobs.erase(key)
@@ -178,11 +207,8 @@ static func collect(s: State, key: Variant, cancel: bool) -> bool:
 static func tick(s: State, dt: float) -> void:
 	if dt <= 0.0 or not is_finite(dt):
 		return
-	for role: String in s.craft.buffs.keys():
-		var food: Dictionary = s.craft.buffs[role]
-		food.left -= dt
-		if food.left <= 0.0:
-			s.craft.buffs.erase(role)
+	if s.craft.buffs.is_empty() and s.craft.jobs.is_empty() and s.craft.hoppers.is_empty():
+		return
 	if s.craft.hoppers.is_empty():
 		_advance_orders(s, dt)
 		return
@@ -197,10 +223,41 @@ static func tick(s: State, dt: float) -> void:
 		if due:
 			s.craft.pulse = 0.0
 		_advance_orders(s, step)
-		if due:
-			_automate(s)
+		if not due:
+			continue
+		var changed := _automate(s)
+		if not changed and remaining >= 1.0:
+			# A stable line cannot move again until an order finishes.
+			# Skip only whole idle pulses. Keep the next handoff and any
+			# fractional pulse on the same clock as real-time production.
+			var idle := floorf(remaining)
+			for job: Dictionary in s.craft.jobs.values():
+				if not job.done:
+					idle = minf(idle, floorf(float(job.seconds) - READY_EPSILON))
+			if idle > 0.0:
+				_advance_orders(s, idle)
+				remaining -= idle
 
+# Resolve simultaneous orders in station order. For longer steps, advance
+# to each completion first so awards see the buffs active at that instant.
 static func _advance_orders(s: State, dt: float) -> void:
+	var remaining := dt
+	while remaining > 0.0:
+		var step := remaining
+		if not s.craft.buffs.is_empty() or s.craft.jobs.size() > 1:
+			for key: Variant in s.craft.jobs:
+				var job: Dictionary = s.craft.jobs[key]
+				if not job.done and job.seconds > READY_EPSILON and job.version == 1 and Book.RECIPES.has(job.id):
+					step = minf(step, float(job.seconds))
+		_tick_segment(s, step)
+		remaining -= step
+
+static func _tick_segment(s: State, dt: float) -> void:
+	for role: String in s.craft.buffs.keys():
+		var food: Dictionary = s.craft.buffs[role]
+		food.left -= dt
+		if food.left <= 0.0:
+			s.craft.buffs.erase(role)
 	for key: Variant in s.craft.jobs.keys():
 		var job: Dictionary = s.craft.jobs[key]
 		if job.done:
@@ -210,10 +267,12 @@ static func _advance_orders(s: State, dt: float) -> void:
 		if job.version != 1 or not Book.RECIPES.has(job.id):
 			continue
 		job.seconds = maxf(0.0, float(job.seconds) - dt)
-		if job.seconds <= 0.00001:
+		if job.seconds <= READY_EPSILON:
 			job.done = true
 			_record(s, job)
-			s.notify("%s ready at the %s." % [Stock.list(job.output), str(Book.STATIONS[job.station]).to_lower()])
+			var notice := "%s ready at the %s." % [Stock.list(job.output), str(Book.STATIONS[job.station]).to_lower()]
+			if notice not in s.messages:
+				s.notify(notice)
 
 # Hoppers double as pipe segments. A broken link, loop, or eleventh segment
 # leaves stock in its current owner. Direction is part of the saved layout.
@@ -233,7 +292,8 @@ static func route(s: State, p: Vector2i) -> Dictionary:
 
 # Only chest -> furnace or furnace -> chest is legal. A pulse transfers one
 # whole batch per directed hopper. Paused clocks cannot create new material.
-static func _automate(s: State) -> void:
+static func _automate(s: State) -> bool:
+	var changed := false
 	for p: Vector2i in s.craft.hoppers:
 		var dir: Vector2i = Build.DIRS[int(s.craft.rot[p])]
 		var src := p - dir
@@ -247,6 +307,7 @@ static func _automate(s: State) -> void:
 			var recipe: Dictionary = Book.RECIPES.iron
 			var inputs := Stock.bill(recipe.cost, 1)
 			if Stock.change(s.craft.chests[src], inputs, {}, Stock.CHEST) == "":
+				changed = true
 				s.craft.jobs[dst] = {"station":"furnace", "id":"iron", "inputs":inputs,
 					"output":{"iron":recipe.count}, "seconds":recipe.time, "version":1,
 					"done":false, "batch":1, "key":dst}
@@ -255,6 +316,8 @@ static func _automate(s: State) -> void:
 			if job.done and job.output.has("iron"):
 				if Stock.move(job.output, s.craft.chests[dst], "iron", job.output.iron, Stock.CHEST):
 					s.craft.jobs.erase(src)
+					changed = true
+	return changed
 
 static func describe(values: Dictionary) -> String:
 	var phrases := PackedStringArray()
@@ -298,8 +361,6 @@ static func bonus(s: State, key: String) -> float:
 	if s.craft.is_empty():
 		return 0.0
 	var result := 0.0
-	if key == "yield" and s.count("prospector_pick") > 0:
-		result += 1.0
 	if key == "resistance" and s.count("waystone") > 0:
 		result += 0.10
 	var armor: String = s.craft.get("armor", "")

@@ -2,6 +2,14 @@ extends RefCounted
 
 # The Atlas is pure with respect to the campaign. Chunks cache the immutable base
 # only. Depletion, warding, exploration and building belong to the live session.
+const MarketLane = preload("res://community/northgate.gd")
+const Shelter = preload("res://community/rain_shelter.gd")
+var southbank := false
+var post_runner: Dictionary = {}
+var northgate := false
+var northgate_life := false
+var neighbors: Array[Dictionary] = []
+var vendors: Array[Dictionary] = []
 const VERSION := 1 # Archive envelope. New geography is opt-in per record.
 const SEEDED_SITES := 3
 const WILDS := 4
@@ -70,6 +78,36 @@ func _init(world_seed: int, expanded: bool = true, seeded_sites: bool = false, w
 	_pilgrimage()
 	_detours()
 	_landmarks()
+
+func add_northgate(life: bool = false) -> void:
+	if northgate:return
+	northgate=true
+	northgate_life=life
+	if life:
+		MarketLane.install(self)
+		return
+	_clear(Rect2i(-13,-21,26,13))
+	_lane(Vector2i(-6,-3),Vector2i(-7,-3))
+	_lane(Vector2i(-7,-3),Vector2i(-7,-20))
+	for y in [-10,-16]:
+		_lane(Vector2i(-12,y),Vector2i(12,y))
+	for x in [-12,-2,7,12]:
+		_lane(Vector2i(x,-10),Vector2i(x,-20))
+	for i in MarketLane.TRADERS.size():
+		var stall:=MarketLane.home(i)
+		var shop:Array=MarketLane.TRADERS[i]
+		_poi("porch_"+str(i),"porch",stall,0,shop[1],true)
+		var house:Dictionary=anchors.back()
+		house.art=["shop","home","town","tavern","shop","home","shop","tavern","home","town"][i]
+		house.dye=posmod(seed_value+i*2,7)
+		if i==2:house.dye=0
+		for minute in range(360,388):
+			_safe[MarketLane.at_hour(i,minute,false)]=true
+		var vendor:={"id":"vendor_"+str(i),"art":"vendor_"+str(i),"kind":"npc","p":MarketLane.at_hour(i,480,false),"region":0,"name":shop[0]+" · "+shop[1]}
+		vendors.append(vendor)
+		anchors.append(vendor)
+	for p in [Vector2i(-8,-6),Vector2i(-6,-8),Vector2i(-12,-12),Vector2i(-3,-14),Vector2i(8,-14),Vector2i(-8,-18),Vector2i(2,-20),Vector2i(7,-20)]:
+		_lamp(p)
 
 func _haven() -> void:
 	# The southern strip is buildable. Roads and NPC routes are protected.
@@ -181,12 +219,9 @@ func _pilgrimage() -> void:
 		var cave := Vector2i(x + 14, side * 6)
 		var ruin := Vector2i(x + 11, -side * 10)
 		var gate := Vector2i(x + 24, -2)
-		_spur(cave)
-		_spur(ruin)
-		_spur(gate)
-		_poi("dungeon%d" % i, "dungeon", cave, i, DUNGEONS[i])
-		_poi("ruin%d" % i, "ruin", ruin, i, MEMORIES[i])
-		_poi("gate%d" % i, "gate", gate, i, GATES[i])
+		_roadside("dungeon%d" % i, "dungeon", cave, i, DUNGEONS[i])
+		_roadside("ruin%d" % i, "ruin", ruin, i, MEMORIES[i])
+		_roadside("gate%d" % i, "gate", gate, i, GATES[i])
 		_lamp(Vector2i(x + 23, 2))
 		_lamp(Vector2i(x + 25, 2))
 
@@ -203,16 +238,14 @@ func _detours() -> void:
 			# Route the northbound spur to one side of that pier.
 			var dx: int = [17,18,20][roll%3] if i==3 else 17+roll%4
 			cave = Vector2i(34*i+dx,-10-(roll>>8)%5)
-		_spur(cave)
-		_poi("dungeon%d" % (7 + i), "dungeon", cave, i, DUNGEONS[7 + i])
+		_roadside("dungeon%d" % (7 + i), "dungeon", cave, i, DUNGEONS[7 + i])
 	for i: int in [3,5]:
 		var breach := Vector2i(34 * i + 21, 8)
 		if generation >= SEEDED_SITES:
 			var roll := _site_roll(seed_value,breach,7199)
 			breach = Vector2i(34*i+19+roll%3,7+(roll>>8)%6)
 		var kind := "rift" if i == 3 else "shadow"
-		_spur(breach)
-		_poi(kind, kind, breach, i, "The Moving Rift" if i == 3 else "Shadow World")
+		_roadside(kind, kind, breach, i, "The Moving Rift" if i == 3 else "Shadow World")
 
 # Crossings, causeways and orchards mark the roads between town and gate.
 # Protect the through-line at y=0 as a shortcut even where the pavement bends.
@@ -310,7 +343,12 @@ func _east_lane(pos: Vector2i) -> bool:
 	var eastern_limit := 34*roundi(float(pos.x)/34.0)+6
 	return pos.x+3<=eastern_limit and _site_roll(seed_value,pos,251)%2==0
 
-func _spur(pos: Vector2i, building: bool = false) -> void:
+func _roadside(id:String, kind:String, pos:Vector2i, region:int, title:String) -> void:
+	var outward := _spur(pos)
+	_poi(id,kind,pos,region,title)
+	anchors.back().approach = outward
+
+func _spur(pos: Vector2i, building: bool = false) -> Vector2i:
 	var approach := pos + Vector2i.DOWN * (2 if building else 0)
 	var x := pos.x - 3 if building and pos.y > 0 else pos.x
 	if building and generation>=DISTRICTS:
@@ -318,8 +356,12 @@ func _spur(pos: Vector2i, building: bool = false) -> void:
 		# of Port Duskfall’s pier lamp and east of the preceding story gate.
 		x = pos.x+3 if _east_lane(pos) else pos.x-3
 	var start := Vector2i(x, _road_y.get(x, 0))
-	_lane(start, Vector2i(x,approach.y))
-	_lane(Vector2i(x,approach.y), approach)
+	var bend := Vector2i(x,approach.y)
+	_lane(start,bend)
+	_lane(bend,approach)
+	# The last paved segment defines the outward normal even where another
+	# lane runs alongside the door. This is derived afresh for older records.
+	return ((start if bend==approach else bend)-approach).sign()
 
 func _lane(start: Vector2i, end: Vector2i, paved: bool = true) -> void:
 	var p := start
@@ -349,10 +391,22 @@ func _poi(id: String, kind: String, p: Vector2i, region: int, title: String, bui
 			if absi(dx) <= radius and absi(dy) <= radius:
 				_solids[cell] = true
 
-func schedule(minute: int) -> void:
+func schedule(minute: int, state: RefCounted = null) -> void:
 	# Walk the duty change in 1-minute steps. Position is a pure clock query,
 	# so sleeping, restoring and leaving the map all lead to identical schedules.
+	if not post_runner.is_empty():
+		post_runner.p=preload("res://community/porch_post.gd").stop(minute)
+	for n in vendors.size():vendors[n].p=MarketLane.at_hour(n,minute,northgate_life,state)
+	for n in neighbors.size():neighbors[n].p=MarketLane.resident_at(n,minute,state)
+	var sheltered := southbank and northgate_life and Shelter.active(state)
 	for person: Dictionary in residents:
+		var recovery:=Shelter.recovery(state,person.id,minute)
+		if recovery!=Vector2i.MAX:
+			person.p=recovery
+			continue
+		if sheltered and Shelter.POSTS.has(person.id):
+			person.p=Shelter.post(person.id,minute)
+			continue
 		var route: Array = ROUTINES[person.id]
 		var night := minute < 360 or minute >= 1080
 		var origin: Vector2i = route[0 if night else 1]
@@ -365,6 +419,7 @@ func schedule(minute: int) -> void:
 func region_at(p: Vector2i) -> int:
 	# Haven is the cartographer's zero. The final journey folds back to the
 	# Architects' origin. ±2.5 cells of coastline cannot cross a gate anchor.
+	if southbank and preload("res://world/southbank.gd").warded(Vector2(p)):return 0
 	var distance := Vector2(p).length()
 	if distance > 201.0:
 		return 6

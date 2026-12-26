@@ -17,7 +17,7 @@ static func _line(g: RefCounted, pts: Array, width: Array, tint: Color, sides: i
 		radii.append(n*0.001)
 	g.tube(path,radii,tint,sides)
 
-static func build(g: RefCounted, look: Dictionary, detailed: bool, years: int = 23, parts: Array = []) -> void:
+static func build(g: RefCounted, look: Dictionary, detailed: bool, years: int = 23, parts: Array = [], anchors: Dictionary = {}) -> void:
 	var hood: int = look.get("hood",0)
 	var cut: int = look.get("hair",0)
 	var beard: int = look.get("beard",0)
@@ -33,28 +33,91 @@ static func build(g: RefCounted, look: Dictionary, detailed: bool, years: int = 
 		hair = hair.lerp(INK,0.42)
 		temple = temple.lerp(INK,0.42)
 	var jaw: float = [1.0,0.93,1.06][clampi(look.get("body",0),0,2)]
-	Sculpt.build(g,skin,hair,jaw,detailed,hooded,age)
+	var resident:bool=look.get("resident",false)
+	var distant:bool=look.get("distant",false) and not detailed
+	Sculpt.build(g,skin,hair,jaw,detailed,hooded,age,resident,distant)
+	anchors.parts = parts
+	anchors.skull_end = g._verts.size()
+	_contour(g,skin,age,jaw,beard,anchors.skull_end)
 	if hooded:
 		skin = skin.lerp(Color("#251b35"),0.27)
-	_features(g,skin,hair,hooded,detailed,age,parts)
+	_features(g,skin,hair,hooded,detailed,age,parts,resident)
 	if beard:
-		_whiskers(g,beard,hair.lerp(temple,0.43),skin,detailed)
-	_locks(g,hair,cut,hooded,detailed,temple)
+		_whiskers(g,beard,hair.lerp(temple,0.43),skin,detailed,resident)
+	anchors.beard_end = g._verts.size()
+	_locks(g,hair,cut,hooded,detailed,temple,distant)
 	if hooded:
 		_mantle(g,hood,detailed)
 	_jewels(g,ornament,hooded,detailed)
 
-static func _features(g: RefCounted, skin: Color, hair: Color, hooded: bool, detail: bool, age: float, parts: Array) -> void:
+# Round the cheek and soften the transition from jaw to chin.
+# Older faces have less cheek fullness and a lower nasal tip.
+static func _contour(g: RefCounted,skin: Color,age: float,jaw: float,beard: int,end: int) -> void:
+	for i in end:
+		var p: Vector3 = g._verts[i]*1000.
+		if p.z<36. or p.y>47.:
+			continue
+		var x := absf(p.x)
+		var cheek := exp(-pow((x-63.)/27.,2.)-pow((p.y+40.)/21.,2.))
+		var temple := smoothstep(71.,110.,x)*smoothstep(-48.,-11.,p.y)
+		var nose := smoothstep(132.,155.,p.z)*smoothstep(0.,37.,-p.y)
+		var chin := smoothstep(84.,121.,-p.y)*smoothstep(24.,73.,x)
+		p.z += (1.7-3.8*age)*cheek
+		p.x *= 1.-.019*temple-(.018+.11*(1.-jaw))*chin
+		p.y -= 3.6*age*nose
+		g._verts[i] = p*.001
+		var tint: Color = g._colors[i]
+		var flush := Color(skin.r*1.04,skin.g*.58,skin.b*.64)
+		tint = tint.lerp(flush,.17*cheek)
+		if beard:
+			var stubble := smoothstep(68.,112.,-p.y+.22*x)
+			tint = tint.lerp(g.hair,.19*stubble)
+		g._colors[i] = tint.darkened(.058*temple)
+
+# Maintain a dark pupil under the hood. The former additional amber
+# highlight sat directly on the pupil, making the wearer look luminous.
+static func _pigment(g: RefCounted,s: int,parts: Array,hooded: bool,detail: bool) -> void:
+	var start: int = parts[-6]
+	var iris: int = parts[-4]
+	var end: int = parts[-3]
+	var n := 21 if detail else 8
+	var glint := end-(7 if detail else 5)
+	var hue := Color("98633e") if hooded else Color("875536")
+	for i in range(start,parts[-5]):
+		var p: Vector3 = g._verts[i]*1000.
+		var u := clampf((absf(p.x)-23.)/44.,0.,1.)
+		var lid := smoothstep(-13.,-3.,p.y)
+		var pearl := Color("ded6c9").darkened(.25*lid+.24*pow(2.*u-1.,2.))
+		g._colors[i] = pearl.lerp(g.skin.darkened(.18),.64*(1.-smoothstep(.015,.21,u)))
+	for i in range(iris,end):
+		var v: Vector3 = g._verts[i]*1000.
+		if i>=glint:
+			var offset := Vector3(v.x-(44.2*s-3.1),v.y+4.9,0.)
+			v += offset*(.05 if detail else .27)
+			g._verts[i] = v*.001
+			g._colors[i] = Color("fff8e6")
+		elif i<iris+n:
+			g._colors[i] = Color("35242a")
+		elif i<iris+2*n:
+			var light := smoothstep(7.,15.,-v.y)
+			g._colors[i] = hue.lightened(light*.22).darkened(.36*(1.-light)+.077*(i%2))
+		else:
+			g._colors[i] = Color("181419")
+
+static func _features(g: RefCounted, skin: Color, hair: Color, hooded: bool, detail: bool, age: float, parts: Array,resident:bool) -> void:
 	for s: int in [-1,1]:
 		g.ell(_p(s*117,-24,9),_p(19,35,18),skin,Vector3(0,0,-0.25*s),8 if detail else 5)
+		if resident and not detail:
+			_line(g,[[6*s,-58,134],[11*s,-55,136],[17*s,-54,133],[22*s,-56,125]],[0.3,2.25,2.12,0.2],skin.darkened(0.59),4)
 		if detail:
 			g.ell(_p(s*125,-23,22),_p(9,21,6),skin.darkened(0.29),Vector3(0,0,-0.3*s),7)
 			_line(g,[[121*s,-36,28],[119*s,-13,29],[128*s,-7,29],[130*s,-22,28]],[0.1,3.5,2,0.1],skin)
-			_line(g,[[6*s,-57,132],[12*s,-54,133],[17*s,-54,130],[21*s,-56,122]],[0.4,2.1,2.2,0.2],skin.darkened(0.63))
+			_line(g,[[6*s,-58,134],[11*s,-55,136],[17*s,-54,133],[22*s,-56,125]],[0.3,2.25,2.12,0.2],skin.darkened(0.63))
 			# The lids meet the socket in a soft crease above the lashes.
-			_line(g,[[22*s,-6,116],[34*s,4,118],[49*s,9,116],[62*s,7,111],[79*s,-4,101]],[0.1,0.9,1.15,1.1,0.1],skin.darkened(0.35))
-			_line(g,[[26*s,-15,115],[43*s,-21,117],[58*s,-20,113],[76*s,-11,104]],[0.1,1.6,1.4,0.1],skin.lightened(0.04))
+			_line(g,[[23*s,-6,116],[34*s,2,119],[46*s,5,119],[56*s,4,115],[70*s,-6,101]],[0.1,0.8,0.95,0.8,0.1],skin.darkened(0.35))
+			_line(g,[[26*s,-14,114],[43*s,-18,117],[55*s,-18,113],[67*s,-11,104]],[0.1,1.3,1.3,0.1],skin.lightened(0.04))
 		Sculpt.eye(g,s,skin,hair,hooded,detail,parts)
+		_pigment(g,s,parts,hooded,detail)
 		if age>0.0:
 			var shade:=skin.darkened(0.43*age)
 			g.tri(_p(78*s,-8,102),_p(97*s,-4,79),_p(79*s,-11,102),shade)
@@ -63,93 +126,222 @@ static func _features(g: RefCounted, skin: Color, hair: Color, hooded: bool, det
 				_line(g,[[33*s,-29,117],[58*s,-33,115],[77*s,-26,107]],[0.1,1.3,0.1],shade)
 				_line(g,[[25*s,-59,120],[47*s,-79,114],[49*s,-95,107]],[0.1,1.3,0.1],shade)
 	parts.append(g._verts.size())
-	var lip := skin.lerp(Color("#8a3941"),0.40)
-	if detail:
-		for s: int in [-1,1]:
-			_line(g,[[0,-84,120],[10*s,-82,120],[24*s,-84,118],[37*s,-85,114]],[3.4,5,3,0.1],lip,7)
-		_line(g,[[-34,-86,114],[-17,-91,118],[0,-92,119],[17,-91,118],[34,-86,114]],[0.1,4,5,4,0.1],lip.lightened(0.09),7)
-	_line(g,[[-38,-84,115],[-16,-87,123],[0,-88,125],[16,-87,123],[38,-84,115]],[0.5,1.6,1.8,1.6,0.5],lip.darkened(0.52),4)
+	# Closed lips with a central tubercle, paired peaks and tapered corners.
+	# Shade the lower lip against the chin rather than outlining the whole mouth.
+	var lip:=skin.lerp(Color("7d3034"),.32)
+	var count:=12 if detail else 4
+	var start:int=g._verts.size()
+	for i in range(-count,count+1):
+		var u:=float(i)/count
+		var a:=absf(u)
+		var fullness:=1-a*a
+		var seam:=-87.0-1.0*a+.94*sin(a*PI*1.75)-.53*cos(a*PI*2.0)
+		var peak:=1.77*exp(-pow((a-.27)/.17,2))
+		var front:=123.0-7.65*a*a
+		var x:=36.0*u
+		# A recessed, dark inner strip opens between independently moving
+		# upper and lower lips. A narrow enamel edge shows only on a bite.
+		var tones := [skin.lerp(lip,.82),lip.darkened(.09),lip.darkened(.31),Color("c4ab90").darkened(.57*a),
+				Color("40212a"),Color("351d29"),lip.darkened(.36),lip.lightened(.11),skin.darkened(.2)]
+		for j in 9:
+			var y: float = [5.7+peak,2.25,.67,.25,.18,-.61,-1.06,-4.8,-9.1][j]
+			var z: float = [-3.36,1.64,.84,-.18,-.52,-.82,1.51,2.45,-4.5][j]
+			var up: float = [.65,-.15,-.66,-.34,0.,.01,.33,.28,-.86][j]
+			g._v(_p(x,seam+y*fullness,front+z*fullness),Vector3(u*.42,up,1).normalized(),tones[j])
+			if i>-count and j>0:
+				var n:=start+(i+count)*9+j
+				g._face(n-10,n-9,n)
+				g._face(n-10,n,n-1)
 	parts.append(g._verts.size())
 
-static func _whiskers(g: RefCounted, style: int, hair: Color, skin: Color, detail: bool) -> void:
-	var tint := hair.lerp(skin,0.56 if style==1 else 0.0)
-	for s: int in [-1,1]:
-		_line(g,[[0,-72,121],[s*19,-73,120],[s*39,-81,114],[s*49,-98,103]],
-			[2,5 if style==1 else 8,5,0.1],tint,6 if detail else 4)
-		if detail:
-			for i in 6:
-				var strand := tint.lerp(skin,0.07+0.09*(i%3))
-				_line(g,[[s*(4+4*i),-66-i,122],[s*(8+5*i),-73-i,129-0.35*i*i],[s*(17+5*i),-79-i*2,124-0.39*i*i]],
-					[0.3,1.35,0.1],strand,4)
-		if style!=2:
-			_line(g,[[s*108,-26,58],[s*93,-69,79],[s*72,-103,94],[s*37,-128,108],[0,-134,113]],
-				[3,12,12,12,12] if style==1 else [5,17,24,29,28],tint,8 if detail else 4)
-			g.ell(_p(s*53,-117,74),_p(32,37,35) if style==3 else _p(28,26,31),tint,Vector3(0,0,-s*0.43),7 if detail else 4)
-	if style>1:
-		var end := -174 if style == 3 else -162
-		_line(g,[[0,-102,116],[0,-126,116],[0,end,99]],[9,22 if style==3 else 17,8],tint,8 if detail else 4)
-		if detail:
-			for x in range(-30,31,5):
-				var u := absf(x)/30.0
-				_line(g,[[x,-110-u*5,121],[x,-133,139-u*u*7],[x*0.72,end+17*u,107]],[0.4,3,0.15],tint.lightened(0.024*(x%4+2)),4)
+# Three ribbons of pigment form a lock. Its edge blends into the underlying
+# cap, while the lifted central ridge picks up the light. No exposed tube ends.
+static func _lock(g:RefCounted, path:Array, widths:Array, tint:Color, axis:Vector3) -> void:
+	var last:Vector3
+	for i in path.size():
+		var v:Vector3=path[i]
+		var d:Vector3=(path[mini(path.size()-1,i+1)]-path[maxi(0,i-1)]).normalized()
+		var outside:=(axis+Vector3(v.x*.005,maxf(v.y,0)*.005,0)).normalized()
+		var span:=d.cross(outside).normalized()
+		if i and span.dot(last)<0.0:span=-span
+		last=span
+		var w:float=widths[i]
+		for j in range(-1,2):
+			var color:=tint.lightened(.046) if j==0 else tint.darkened(.07 if j<0 else .14)
+			var p:Vector3=v+span*w*j+outside*w*(.47 if j==0 else -.09)
+			g._v(p*.001,(outside+span*j*.45).normalized(),color)
+			if i and j>=0:
+				var index:int=g._verts.size()-1
+				g._face(index-4,index-3,index)
+				g._face(index-4,index,index-1)
 
-static func _locks(g: RefCounted, hair: Color, cut: int, hooded: bool, detail: bool, temple: Color) -> void:
-	var n := 8 if detail else 4
-	if not hooded:
-		g.loft([[-0.07,0.09,0.062,0,-0.054],[0.018,0.13,0.103,0,-0.041],
-			[0.061,0.13,0.115,0,-0.009],[0.078,0.127,0.129,0,-0.006],[0.126,0.098,0.099,0,-0.009],
-			[0.151,0.051,0.058,0,-0.01],[0.156,0.004,0.005,0,-0.009]], hair.darkened(0.09),22 if detail else 9)
-		if detail:
-			# Offset tapered locks soften the hairline and follow the growth direction.
-			for i in range(-8,9):
-				var u := i/8.0
-				var wave := sin(i*2.61)
-				var x := u*97
-				var tone := hair.lightened(0.024*(i%3)) if i%2 else hair.darkened(0.085)
-				var drift := -14.0 if cut==0 else 5.0+wave*4
-				_line(g,[[x*0.48,148-u*u*22,25],[x*0.83,119-u*u*24,83-u*u*18],
-					[x,86-u*u*24,115-u*u*44],[x+drift,60-u*u*27+wave*7,119-u*u*49]],
-					[1,10,8,0.2],tone,5)
-		for s: int in [-1,1]:
-			_line(g,[[s*101,84,36],[s*109,33,46],[s*107,-38,58]],[22,17,0.5],temple,n)
-			if cut == 3:
-				for i in 5 if detail else 2:
-					_line(g,[[s*i*13,140-i*6,38],[s*i*19,151-i*9,-43],[s*31,63,-122]],
-						[11,16,15],hair.lightened(0.035*(i%2)),n)
-				_line(g,[[s*28,61,-120],[s*30,-3,-148],[s*17,-97,-173],[s*32,-165,-201]],
-					[23,19,16,4],hair,n)
-				_line(g,[[s*31,43,-133],[s*31,30,-137]],[23,23],GOLD,n)
-			if cut == 4:
-				_line(g,[[s*15,114,83],[s*19,166,44],[s*17,167,-67],[s*17,90,-138],[s*11,-11,-154]],[21,29,24,18,1],hair.lightened(0.04),n)
-				if detail:
-					for i in 5:
-						_line(g,[[s*117,60-i*10,17],[s*119,68-i*11,-27],[s*106,48-i*10,-69]],[1,3,0.2],hair.lightened(0.16))
-	if not detail and hooded:
+static func _whiskers(g: RefCounted, style: int, hair: Color, skin: Color, detail: bool,resident:bool) -> void:
+	var tint:=hair.lerp(skin,.47 if style==1 else .03)
+	for s:int in [-1,1]:
+		var arch:=[Vector3(1*s,-73,121),Vector3(11*s,-73,123),Vector3(21*s,-75,123),Vector3(33*s,-80,121),Vector3(39*s,-84,118),Vector3(45*s,-94,111),Vector3(47*s,-101,105)]
+		_lock(g,arch,[2,4,5,4,3,2,0] if style==1 else [3,6,8,7,6,5,0],tint,Vector3.BACK)
+		if style==2:
+			_lock(g,[Vector3(2*s,-102,117),Vector3(13*s,-119,125),Vector3(10*s,-144,115),Vector3(0,-161,96)],[5,16,17,4],tint,Vector3.BACK)
+			continue
+		# Beard surface extends from the sideburn to the chin, with a
+		# rounded underside following the mandibular arch.
+		var points:=[Vector3(0,-100,115),Vector3(18,-105,115),Vector3(43,-98,108),Vector3(60,-90,102),Vector3(77,-78,89),Vector3(94,-62,68),Vector3(107,-32,46)]
+		var tips:=[Vector3(0,-174,88),Vector3(21,-171,82),Vector3(44,-164,68),Vector3(64,-153,47),Vector3(82,-133,26),Vector3(96,-107,17),Vector3(106,-66,18)]
+		var rows:=8 if detail else (5 if resident else 3)
+		var slices:=6 if detail else (2 if resident else 1)
+		for j in 6*slices+1:
+			var b:=float(j)/slices
+			var at:=mini(5,floori(b))
+			var f:=b-at
+			var near:=maxi(0,at-1)
+			var far:=mini(6,at+2)
+			var origin:Vector3=points[at].cubic_interpolate(points[at+1],points[near],points[far],f)
+			var end:Vector3=tips[at].cubic_interpolate(tips[at+1],tips[near],tips[far],f)
+			var grain:=sin(3.78*j)*sin(1.23*j)
+			origin.y+=grain*1.15
+			end.y+=grain*1.55
+			if style==1:end.y+=19.0*(1.0-b/6.0)
+			for k in rows:
+				var t:=float(k)/(rows-1)
+				var v:=origin.lerp(end,t)
+				var bulge:=Vector3(.12*b,0,1).normalized()
+				var volume:=lerpf(21.0 if style==1 else 35.0,6.0,smoothstep(2.1,6.0,b))
+				v+=bulge*sin(PI*t)*(volume+grain*1.75)
+				v.x*=s
+				var normal:=Vector3(s*(b*.24+.18*grain),.56-t*1.70,1.0-.12*b).normalized()
+				var color:=tint.lerp(skin,.38 if k==0 else 0.0).darkened(.25*t*t+.087*(j%2)+.062*grain)
+				g._v(v*.001,normal,color)
+				if j and k:
+					var n:int=g._verts.size()-1
+					if s>0:
+						g._face(n-rows-1,n-rows,n)
+						g._face(n-rows-1,n,n-1)
+					else:
+						g._face(n-rows-1,n,n-rows)
+						g._face(n-rows-1,n-1,n)
+
+# The rear silhouette fills most of the follow camera. Carry the part
+# around the crown in overlapping tapered locks, with smaller ridges baked
+# directly into the low resolution scalp.
+static func _crown(g: RefCounted,start: int,hair: Color,cut: int,detail: bool) -> void:
+	for i in range(start,g._verts.size()):
+		var v: Vector3 = g._verts[i]
+		var a := atan2(v.x,-v.z)
+		var lift := smoothstep(.16,.085,v.y)
+		var wave := sin(a*7.+v.y*31.)*.5+.5
+		var ridge := (.0015+.0045*wave)*lift
+		v += Vector3(sin(a),.28,-cos(a))*ridge
+		v.y -= .012*wave*smoothstep(.005,-.05,v.y)
+		g._verts[i] = v
+		g._colors[i] = hair.darkened(.18-.16*wave).lightened(.035*smoothstep(.05,.152,v.y))
+	if not detail:
 		return
+	var count := 10 if cut==3 else 13
+	for j in count:
+		var u := float(j)/(count-1)*2.-1.
+		var angle := u*1.51
+		var drift := -.23 if cut==0 else .05*sin(2.36*j)
+		var direction := Vector3(sin(angle),0,-cos(angle))
+		var root := Vector3(sin(angle+drift),0,-cos(angle+drift))
+		var sweep := direction.cross(Vector3.UP)
+		var wave := sin(j*1.91)
+		var ladder := [root*18.+Vector3(8,157,-7),root*74.+Vector3(0,145,-8),
+				direction*114.+Vector3(0,104,-8)+sweep*6.,
+				direction*122.+Vector3(0,61,-10)+sweep*wave*7.,
+				direction*116.+Vector3(0,11,-33)+sweep*wave*9.,
+				direction*88.+Vector3(0,-44+14.*wave,-48)+sweep*wave*4.]
+		if cut==3:
+			ladder[4] = Vector3(39*u,57,-128)
+			ladder[5] = Vector3(30*u,35,-130)
+		var shade := hair.lightened(.056*(wave+1.)*.5).darkened(.087*(j%2))
+		_lock(g,ladder,[3,11,14,14,9,.3],shade,direction)
+
+static func _braid(g: RefCounted,s: int,hair: Color,detail: bool) -> void:
+	# Counter-winding locks cross the narrow core of each plait.
+	var steps := 8 if detail else 4
+	for lane: int in [-1,1]:
+		var path: Array[Vector3] = []
+		var radii: Array[float] = []
+		for i in steps:
+			var t := float(i)/(steps-1)
+			var radius := lerpf(11.,4.5,t)
+			var phase := t*TAU*(2.4 if detail else 1.46)
+			var core := Vector3(s*(31.+7.*sin(t*5.)),43.-201.*t,-133.-66.*t)
+			var strand := Vector3(cos(phase),0,sin(phase))*lane*radius
+			path.append((core+strand)*.001)
+			radii.append(.001*radius*1.22)
+		g.tube(path,radii,hair.lightened(.04) if lane>0 else hair.darkened(.09),5 if detail else 3)
+	_line(g,[[s*31,46,-133],[s*31,32,-137]],[23,22],GOLD,6 if detail else 4)
+	_line(g,[[s*24,-143,-195],[s*24,-151,-197],[s*29,-172,-202]],[11,10,1],hair,5 if detail else 3)
+
+static func _locks(g: RefCounted, hair: Color, cut: int, hooded: bool, detail: bool, temple: Color,distant:bool) -> void:
+	var n:=6 if detail else 4
+	if not hooded:
+		var cap: int = g._verts.size()
+		g.loft([[-.062,.086,.069,0,-.057],[.004,.119,.103,0,-.041],
+			[.059,.123,.114,0,-.010],[.081,.116,.118,0,-.007],[.111,.109,.111,0,-.008],
+			[.138,.084,.088,0,-.009],[.153,.054,.059,0,-.009],[.161,.003,.005,0,-.009]],hair.darkened(.085),20 if detail else (7 if distant else 9))
+		_crown(g,cap,hair,cut,detail)
+		for s:int in [-1,1]:
+			_lock(g,[Vector3(77*s,92,68),Vector3(105*s,67,59),Vector3(112*s,28,49),Vector3(113*s,-14,48),Vector3(108*s,-28,49)],[16,21,16,8,1],temple,Vector3(s*.85,0,.56))
+			if cut==3:
+				if distant:
+					_line(g,[[s*28,61,-120],[s*30,-3,-148],[s*17,-97,-173],[s*32,-165,-201]],[23,19,16,4],hair,n)
+					_line(g,[[s*31,43,-133],[s*31,30,-137]],[23,23],GOLD,n)
+				else:
+					_braid(g,s,hair,detail)
+			if cut==4:
+				_line(g,[[s*15,114,83],[s*19,166,44],[s*17,167,-67],[s*17,90,-138],[s*11,-11,-154]],[21,29,24,18,1],hair.lightened(.04),n)
+		var locks:=17 if detail else (3 if distant else 5)
+		for i in locks:
+			var u:=float(i)/(locks-1)*2-1
+			var w:=sin(1.76*i)
+			var drift:=(-19.0 if cut==0 or cut==1 else 3.0)*sin(PI*(u+1)*.5)
+			var tip:=71-25*pow(absf(u),4)+4.4*w+(u*6.0 if cut==0 else 0.0)
+			var strand:=[Vector3(34*u,151-16*u*u,37),Vector3(66*u+3,130-17*u*u,80-16*u*u),
+				Vector3(94*u+drift*.4,103-u*u*27,108-38*u*u),Vector3(104*u+drift*.84,tip+12,117-45*u*u),
+				Vector3(108*u+drift,tip,110-49*u*u)]
+			var color:=hair.lightened(.024*(i%3)) if i%2 else hair.darkened(.057)
+			_lock(g,strand,[4,12,12,8,.1] if detail else [8,24,25,22,1],color,Vector3.BACK)
+	if distant or (not detail and hooded):return
 	match cut:
 		0:
-			for i in 4 if detail else 2:
-				_line(g,[[54,94,76],[31-i*12,111-i*9,101],[-52-i*9,77-i*10,116],[-98+i*6,24-i*8,88]],
-					[10,24,14,0.4],hair.lightened(i*0.03),n)
-			_line(g,[[57,97,77],[78,78,92],[100,15,71]],[15,22,0.4],hair,n)
+			for i in 6 if detail else 3:
+				var dy:=i*5.5
+				_lock(g,[Vector3(49,97,78),Vector3(27,120-dy,113),Vector3(-17,113-dy,126),Vector3(-69,86-dy,111),Vector3(-95,45-dy*.8,78)],[2,14,12,9,.1],hair.lightened(i*.013),Vector3.BACK)
 		1:
-			for i in range(-3,4):
-				var x := i*24
-				_line(g,[[x-14,108,84-i*i*3],[x-6,82,113-i*i*3],[x+6,64,121-i*i*3],[x+14,47+8*sin(i*1.5),119-i*i*3]],
-					[6,15,9,0.3],hair.lightened(0.034*(i%3)),n)
+			for i in range(-3,4,1 if detail else 2):
+				var x:=i*23
+				_lock(g,[Vector3(x-8,104,91-i*i*3),Vector3(x-7,87,113-i*i*3),Vector3(x+8,65,119-i*i*3),Vector3(x+22,60+5*sin(i*1.5),108-i*i*3)],[4,16,10,.2],hair.lightened(.021*(i%3)),Vector3.BACK)
 		2:
-			if not hooded:
-				for i in range(9 if detail else 5):
-					var t := i*TAU/(9.0 if detail else 5.0)
-					g.ell(_p(cos(t)*87,94+14*sin(t*3),sin(t)*89),_p(45,54,43),hair.lightened(0.04*(i%3)),Vector3.ZERO,n)
-			if detail:
-				for i in range(-2,3):
-					g.ell(_p(i*32,66+8*sin(i*1.5),106-i*i*7),_p(26,28,27),hair.lightened(0.04*(i%3)),Vector3.ZERO,8)
+			var number:=20 if detail else 7
+			for i in number:
+				var a:=i*TAU/number
+				var c:=Vector3(cos(a),0,sin(a))
+				if hooded and c.z<.66:continue
+				var side:=Vector3(c.z,0,-c.x)
+				var center:=c*106+Vector3.UP*(85+8*sin(i*2.47))
+				var strand:=[center*.59+Vector3.UP*88,center-c*5+Vector3.UP*44+side*12,center+c*14+Vector3.UP*20+side*17,
+					center+c*21-side*6,center+c*14-Vector3.UP*15-side*12,center-Vector3.UP*22+side*5]
+				_lock(g,strand,[8,25,23,24,17,2],hair.lightened(.032*(i%3)),c)
 		3:
-			for s: int in [-1,1]:
-				_line(g,[[s*10,110,79],[s*55,85,99],[s*94,52,78],[s*106,-72,75]],[19,22,17,0.3],temple,n)
+			for s:int in [-1,1]:
+				_lock(g,[Vector3(12*s,90,95),Vector3(56*s,91,108),Vector3(94*s,59,85),Vector3(108*s,10,72),Vector3(103*s,-63,78)],[5,14,19,11,.3],temple,Vector3.BACK)
 		4:
-			_line(g,[[4,99,78],[12,90,106],[23,43,126]],[18,26,0.2],hair,n)
+			_lock(g,[Vector3(4,99,78),Vector3(12,90,106),Vector3(23,43,126)],[16,23,.2],hair,Vector3.BACK)
+
+# Subdivide the circumference independently from the depth of the cowl.
+# The trim and lining live on these very same cross sections.
+static func _arc(points:Array[Vector3],detail:bool)->Array[Vector3]:
+	if not detail:return points
+	var result:Array[Vector3]=[]
+	for i in points.size()-1:
+		var l:=points[maxi(0,i-1)]
+		var r:=points[mini(i+2,points.size()-1)]
+		result.append(points[i])
+		result.append(points[i].cubic_interpolate(points[i+1],l,r,.5))
+	result.append(points[-1])
+	return result
 
 static func _mantle(g: RefCounted, hood: int, detail: bool) -> void:
 	var cloth := Color("#f3dfbb") if hood == 0 else Color("#354062")
@@ -163,31 +355,41 @@ static func _mantle(g: RefCounted, hood: int, detail: bool) -> void:
 		[[0,139,-151],[48,116,-162],[92,61,-166],[107,3,-158],[98,-89,-174],[114,-152,-143]],
 		[[0,87,-209],[24,69,-204],[40,44,-199],[44,0,-196],[29,-82,-186],[26,-151,-175]]]
 	for s: int in [-1,1]:
-		var prev: Array[Vector3] = []
+		var rings:Array[Array]=[]
 		for j in cuts.size()+1:
-			var ring: Array[Vector3] = []
-			for xyz: Array in cuts[mini(j,cuts.size()-1)]:
+			var ring:Array[Vector3]=[]
+			for xyz:Array in cuts[mini(j,cuts.size()-1)]:
 				ring.append(_p(xyz[0]*s,xyz[1],xyz[2]) if j<cuts.size() else _p(0,xyz[1],-210))
-			for i in prev.size()-1:
-				var tint := cloth.darkened((0.14 if i==3 else 0.0)+(0.24 if j==1 else 0.0))
-				if s>0:
-					g.quad(prev[i],prev[i+1],ring[i+1],ring[i],tint)
-				else:
-					g.quad(prev[i+1],prev[i],ring[i],ring[i+1],tint)
-			if j==1:
-				g.tube(ring,[0.004],GOLD,6 if detail else 3)
-			if j==0:
-				g.tube(ring,[0.006],Color("#4a3242"),5 if detail else 3)
-				# The hood lining sits between fabric and face, visible in profile.
-				for k in ring.size()-1:
-					var a := ring[k]
-					var b := ring[k+1]
-					var inner := Vector3(0.78,0.9,0.45)
-					g.quad(a,b,b*inner,a*inner,Color("#301f31"))
-			prev = ring
-		if detail:
-			_line(g,[[84*s,100,141],[122*s,51,123],[145*s,-17,99],[137*s,-99,88],[108*s,-155,108]],[1,3,4,4,1],cloth.lightened(0.06))
-			_line(g,[[155*s,68,18],[166*s,2,9],[158*s,-81,17],[189*s,-163,0]],[0.6,1,2,4],cloth.darkened(0.27))
+			rings.append(_arc(ring,detail))
+		var start:int=g._verts.size()
+		var width:int=rings[0].size()
+		for j in rings.size():
+			var ring:Array[Vector3]=rings[j]
+			for i in width:
+				var along:Vector3=rings[mini(j+1,rings.size()-1)][i]-rings[maxi(j-1,0)][i]
+				var round_hood:=ring[mini(i+1,width-1)]-ring[maxi(i-1,0)]
+				if i==0:round_hood=Vector3.RIGHT*s
+				var normal:=round_hood.cross(along).normalized()*s
+				if normal.is_zero_approx():normal=Vector3.FORWARD
+				var v:=float(i)/(width-1)
+				var tone:=cloth.darkened(.06+.12*v+.065*sin(v*PI*3.2)+(.34 if j==0 else 0.0))
+				g._v(ring[i],normal,tone)
+				if i and j:
+					var k:int=g._verts.size()-1
+					if s>0:
+						g._face(k-width-1,k-width,k)
+						g._face(k-width-1,k,k-1)
+					else:
+						g._face(k-width-1,k,k-width)
+						g._face(k-width-1,k-1,k)
+		# Keep the indexed cowl contiguous before appending edging.
+		g.tube(rings[1],[.004],GOLD,6 if detail else 3)
+		g.tube(rings[0],[.006],Color("#4a3242"),5 if detail else 3)
+		for k in width-1:
+			var a:Vector3=rings[0][k]
+			var b:Vector3=rings[0][k+1]
+			var inner:=Vector3(.78,.9,.45)
+			g.quad(a,b,b*inner,a*inner,Color("#301f31"))
 	_line(g,[[0,123,169],[0,156,108],[0,180,9],[0,177,-77],[0,139,-151],[0,87,-209]],[4,3,3,3,3,2],cloth.darkened(0.14))
 	g.quad(_p(0,76,-213),_p(-18,21,-213),_p(0,-35,-213),_p(18,21,-213),GOLD)
 	g.quad(_p(-41,21,-214),_p(0,9,-214),_p(41,21,-214),_p(0,33,-214),GOLD)

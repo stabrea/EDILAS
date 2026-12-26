@@ -60,20 +60,26 @@ func _initialize() -> void:
 		for p: Vector2 in [Vector2(-1,22),Vector2(1279,697)]:
 			var hp:=View.meter_bounds(p,94*scale_ui,scale_ui,true,occupied,viewport)
 			check(viewport.encloses(occupied.back()) and viewport.encloses(hp),"edge badge is visible")
-	# Compare the same strike with and without inspecting live threat.
-	var first := strike(combat,true)
-	var second := strike(combat,false)
+	# Compare a legal strike outside Haven with and without reading the grade.
+	var first := strike(combat,true,Vector2(12,0))
+	var second := strike(combat,false,Vector2(12,0))
 	check(first==second and first[0]<35 and first[1]<100,"reading the threat does not alter hits or stamina")
+	# At the original origin the lamps repel the wolf before impact. Reading
+	# the same grade must neither break protection nor refund a spent swing.
+	first = strike(combat,true,Vector2.ZERO)
+	second = strike(combat,false,Vector2.ZERO)
+	check(first==second and first==[35.,95.,100.,0],"reading the threat preserves Haven and the single swing cost")
 	print("Enemy grades ",checks," checks, ",failures," failures")
 	quit(1 if failures else 0)
 
-func strike(game: Combat, read: bool) -> Array:
+func strike(game: Combat, read: bool, origin: Vector2) -> Array:
 	var s:=State.new()
 	s.mode="field"
+	s.pos=origin
 	game.start(s)
 	s.trade_fn=Stock.trade
 	var empty: Array[Vector2i]=[]
-	var foe := Encounter.create(s,"wolf",Vector2.RIGHT,0,"Wild Wolf")
+	var foe := Encounter.create(s,"wolf",s.pos+Vector2.RIGHT,0,"Wild Wolf")
 	s.battle.mobs.append(foe)
 	for i in 12:
 		if read:View.grade_for(foe)

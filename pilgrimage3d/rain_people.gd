@@ -75,7 +75,7 @@ func _cut(id:String,walking:bool) -> void:
 	var trim:String=c[1]
 	var skin:String=c[3]
 	var kit:={"sleeve":{},"cuff":{},"leg":{}}
-	Citizen._garment(m,jacket,trim,skin,"plain" if id=="Toma" else c[4],false)
+	Citizen.Anatomy.garment(m,[jacket,trim,c[2],skin,"plain" if id=="Toma" else c[4]],false)
 	if id=="Toma":
 		# Double-breasted jacket, epaulettes and a brass fare box.
 		for side:float in [-1,1]:
@@ -97,7 +97,8 @@ func _cut(id:String,walking:bool) -> void:
 		for d:float in [-1,1]:
 			m.rod(Vector3(.146*d,.43,-.215),Vector3(.162*d,.527,.115),.034,.026,"915334")
 	kit.body=[Y*.78,m.finish()]
-	Citizen._face(m,c[2],skin,trim,c[4],jacket)
+	Citizen.Anatomy.face(m,id,c)
+	var hat_begin:=m._verts.size()
 	if id=="Mina":
 		# Folded flour kerchief with a double knot.
 		m.loft([[.088,.223,.209,0,-.03],[.219,.241,.22,0,-.014],[.296,.141,.159,0,-.026]],Color(CREAM))
@@ -114,7 +115,9 @@ func _cut(id:String,walking:bool) -> void:
 			m.rod(X*.193*d,X*.248*d,.099,.083,INK,9)
 			m.rod(X*.249*d,X*.26*d,.065,.053,trim,9)
 			m.tube([X*.222*d,Vector3(.215*d,.188,.01),Vector3(.121*d,.28,.012),Y*.293],[.026],Color(INK))
-	kit.head=[Vector3(0,.77,.022),m.finish()]
+	for i in range(hat_begin,m._verts.size()):
+		m._verts[i]=m._verts[i]*.555+Vector3(0,.019,.084)
+	kit.head=[Vector3(0,.738,-.053),m.finish()]
 	for d:float in [-1,1]:
 		var side:="_l" if d<0 else "_r"
 		m.oval(Vector3.ZERO,Vector3(.098,.097,.106),jacket,7,4)

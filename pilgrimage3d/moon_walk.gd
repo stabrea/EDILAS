@@ -1,7 +1,8 @@
 extends Node3D
-## Echo Basin. Static ice, sky and optics share baked surfaces. Only the
-## animal's joints, two fledglings and the pulse change during the walk.
+## Echo Basin and the ice fields of Lys. The local height datum follows
+## the pilgrim so camera, close interaction and old records keep 2D coordinates.
 const State = preload("res://core/state.gd")
+const Relief = preload("res://pilgrimage3d/stellar_relief.gd")
 const Walk = preload("res://world/moon_walk.gd")
 const Kit = preload("res://pilgrimage3d/arena_grounds_batch.gd")
 const X := Vector3.RIGHT
@@ -10,7 +11,6 @@ const Z := Vector3.BACK
 const ACROSS := Vector3(.70710678,0,-.70710678)
 const FRONT := Vector3(.70710678,0,.70710678)
 const HIGH := Y*.8253356-FRONT*.5646425
-const NEAR := FRONT*.8253356+Y*.5646425
 const FAULT := Vector3(-4,0,-2)
 const NEST := Vector3(0,0,-3)
 const LENS := Vector3(4,0,-2)
@@ -25,6 +25,9 @@ const BRASS := Color("ca7950")
 const VIOLET := Color("b686ff")
 static var _cache: Dictionary = {}
 static var _glacier:ShaderMaterial
+var _heavens:=MeshInstance3D.new()
+var _ice:=MeshInstance3D.new()
+var sheet:=preload("res://pilgrimage3d/lys_surface.gd").new()
 var _adult: Node3D
 var _left: Node3D
 var _right: Node3D
@@ -70,7 +73,18 @@ func _part(parent: Node3D,key: String,draw: Callable) -> Node3D:
 func _init() -> void:
 	name="EchoBasin"
 	_part(self,"Basin",_terrain)
-	_part(self,"Haven",_sky)
+	_heavens.name="Haven"
+	var plane:=QuadMesh.new()
+	plane.size=Vector2(2.,2.)
+	_heavens.mesh=plane
+	_heavens.material_override=_paint(preload("res://pilgrimage3d/lys_sky.gdshader"))
+	_heavens.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_heavens)
+	_ice.name="Highlands"
+	_ice.material_override=_paint(preload("res://pilgrimage3d/lys_frost.gdshader"))
+	_ice.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+	add_child(_ice)
+	_surface(0,Vector2.ZERO)
 	_lens=_part(self,"SurveyLens",_optics)
 	_lens.position=LENS
 	_lid=_part(self,"Shell",_shell)
@@ -97,7 +111,33 @@ func _init() -> void:
 	_young.hide()
 	_lamps.hide()
 
+func _paint(shader:Shader)->ShaderMaterial:
+	var mat:=ShaderMaterial.new()
+	mat.shader=shader
+	mat.set_shader_parameter("fleck",_glacier.get_shader_parameter("fleck"))
+	return mat
+
+func _surface(world_seed:int,p:Vector2)->void:
+	if sheet.rebuild(world_seed,p):
+		_ice.mesh=sheet.surface()
+	# The sky stays camera-centred. Every other fixture, including the
+	# two outlying sites, moves by the same amount as the surrounding ice.
+	position.y=-sheet.ground(p)
+
+# Sample the rendered triangles, including the crater lip behind the hero.
+# Each tested point bounds the pitch needed to keep the whole boom above ice.
+func clear_pitch(s:State,axis:Vector2,arm:float,height:float,angle:float)->float:
+	_surface(s.seed_value,s.pos)
+	var base:=sheet.ground(s.pos)
+	var required:=angle
+	for i in range(1,25):
+		var distance:=arm*cos(angle)*i/24.
+		var rise:=sheet.ground(s.pos+axis*distance)-base+.37-height
+		if rise>0.:required=maxf(required,atan2(rise,distance))
+	return minf(1.32,required)
+
 func sync(s: State,reduced: bool) -> void:
+	_surface(s.seed_value,s.pos)
 	var t := 0.0 if reduced else s.elapsed
 	var phase := Walk.stage(s)
 	if phase!=_phase:
@@ -112,7 +152,12 @@ func sync(s: State,reduced: bool) -> void:
 	var beat := fposmod(t,2.4)
 	var pulse := maxf(0.0,1.0-6.0*minf(absf(beat-.36),absf(beat-.87)))
 	_pulse.scale=Vector3.ONE*(1.0 if reduced else .72+.34*pulse)
-	_lens.visible=not _behind(s.pos,LENS)
+	var camera:=get_viewport().get_camera_3d() if is_inside_tree() else null as Camera3D
+	_lens.visible=not Relief.shadowed(LENS,s.pos,camera)
+	if is_instance_valid(camera):
+		var span:=82.0*tan(deg_to_rad(camera.fov)*.5)
+		var basis:=camera.global_basis.scaled_local(Vector3(3.4*span,1.05*span,1.))
+		_heavens.global_transform=Transform3D(basis,camera.global_position-camera.global_basis.z*82.)
 	var delay := t-_rise
 	_reply.visible=not reduced and discovered and delay>=0.0 and delay<.92
 	if _reply.visible:
@@ -136,81 +181,54 @@ func sync(s: State,reduced: bool) -> void:
 			_chick_left[i].rotation.y=.31+.68*sin(a*2.3)
 			_chick_right[i].rotation.y=-_chick_left[i].rotation.y
 
-static func _behind(pos: Vector2,anchor: Vector3) -> bool:
-	var diff := pos-Vector2(anchor.x,anchor.z)
-	return diff.x+diff.y<-.35 and absf(diff.x-diff.y)<1.48
-
-# The sky is a shallow plane behind a real spherical limb. Its vertex colors
-# bake the terminator, island chains and haze once, with no fragment shader.
-func _sky(k: Kit) -> void:
-	var back := Y*1.48-NEAR*24.0
-	var ink := Color("0a102c")
-	k.lit.quad(back-ACROSS*38-HIGH*18,back+ACROSS*38-HIGH*18,back+ACROSS*38+HIGH*18,back-ACROSS*38+HIGH*18,ink)
-	var rng := RandomNumberGenerator.new()
-	rng.seed=11946
-	for i: int in 330:
-		var p := back+ACROSS*rng.randf_range(-16,16)+HIGH*rng.randf_range(1.5,11.5)+NEAR*.12
-		var size := rng.randf_range(.008,.027)
-		var a := ACROSS*size
-		var b := HIGH*size
-		var star := Color("6d7cc6").lerp(MILK,rng.randf())
-		k.lit.quad(p-a,p-b,p+a,p+b,star)
-		if i%18==0:
-			k.lit.quad(p-a*.46,p-b*4,p+a*.46,p+b*4,MILK)
-			k.lit.quad(p-b*.43,p-a*3,p+b*.43,p+a*3,MILK)
-	var center := back+ACROSS*(-4.68)+HIGH*4.41+NEAR*3.3
-	var sun := Vector3(.85,.42,-.32).normalized()
-	const SIDES := 64
-	for ring: int in 20:
-		var tilt := ring*PI/36.0
-		var r := sin(tilt) if ring<19 else 1.034
-		for j: int in SIDES:
-			var v := Vector2.from_angle(TAU*j/SIDES)*r
-			var n := Vector3(v.x,v.y,cos(tilt))
-			var day := smoothstep(-.13,.41,sun.dot(n))
-			var p := center+(ACROSS*n.x+HIGH*n.y+NEAR*n.z)*1.94
-			var tide := 2*maxf(0.0,sin(n.y*23.0+3*sin(n.x*6.0)+n.z))
-			var isles := sin(n.x*12.7+3*n.y)+cos(n.y*15.4-n.z)+sin(19*n.z+2*n.y)
-			var sea := Color("1a5dcd").lerp(Color("53cca6"),smoothstep(.24,.96,isles))
-			sea=sea.lerp(MILK,.48*smoothstep(.57,1.83,tide))
-			var color := Color("111639").lerp(sea,day)
-			color=color.lerp(Color("92edff"),(.16+.74*day)*pow(r,22.0)) if ring<19 else ink
-			var idx := k.lit._verts.size()
-			k.lit._v(p,NEAR,color)
-			if ring>0:
-				var b := idx+1 if j<SIDES-1 else idx+1-SIDES
-				k.lit._face(idx-SIDES,idx,b)
-				if ring>1: k.lit._face(idx-SIDES,b,b-SIDES)
+# The receiver is a shallow parabolic dish on a splayed tripod. The ice
+# arch has a walkable opening and a matching pair of navigation lights.
+func _survey(k:Kit)->void:
+	var base:=Vector3(Walk.SITES[0].x,-2.35,Walk.SITES[0].y)
+	var post:=base+Y*2.65
+	var normal:=(Y*.65+Z*.69+X*.28).normalized()
+	var arm:=Y.cross(normal).normalized()
+	var up:=normal.cross(arm)
+	for j:int in 24:
+		var a:=j*TAU/24
+		var b:=(j+1)*TAU/24
+		var u:=arm*cos(a)+up*sin(a)
+		var v:=arm*cos(b)+up*sin(b)
+		var p:=post+u*1.62+normal*.6
+		var q:=post+v*1.62+normal*.6
+		var c:=post+u*.89+normal*.17
+		var d:=post+v*.89+normal*.17
+		k.tri(post,c,d,INDIGO)
+		k.quad(c,p,q,d,ICE if j%3 else SHALE)
+		k.lit.quad(p,q,q-v*.05,p-u*.05,AMBER)
+		if j%8==0:
+			k.beam(p,post+normal*1.3,.036,MILK)
+			var leg:=X.rotated(Y,a)*1.11
+			k.beam(base+leg-Y*.54,post,.103,BRASS)
+	k.lit.ell(post+normal*1.3,Vector3.ONE*.16,MINT,Vector3.ZERO,7)
+	var arch:=Vector3(Walk.SITES[1].x,2.15,Walk.SITES[1].y)
+	for j:int in 16:
+		var u:=Vector3(2.9*cos(j*PI/16),4.46*sin(j*PI/16)-.64,.43*sin(j*.7))
+		var v:=Vector3(2.9*cos((j+1)*PI/16),4.46*sin((j+1)*PI/16)-.64,.43*sin((j+1)*.7))
+		k.tube(arch+u,arch+v,.57+.15*cos(j*3.),.69,INDIGO.lerp(ICE,.52+.32*sin(j)),7)
+		if j%2==0:
+			_spire(k,arch+u,.39,1.17+.65*cos(j*.73),.25)
+	for sign_x:int in [-1,1]:
+		var p:=arch+X*sign_x*1.21
+		k.tube(p-Y*.7,p+Y*.91,.21,.12,BRASS,7)
+		k.lit.ell(p+Y*1.07,Vector3(.151,.28,.151),MINT,Vector3.ZERO,7)
+	k.tube(arch-Y*.18,arch+Y*.13,.54,.44,SHALE,9)
+	k.lit.ell(arch+Y*.13,Vector3(.25,.07,.25),AMBER,Vector3.ZERO,7)
 
 func _terrain(k: Kit) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed=86234
-	# Low tessellated drift. Leave the entire 13 by 9 walkable area flush.
-	for iz: int in 21:
-		for ix: int in 37:
-			var d := -8.6+iz*1.16
-			var u := (ix-18)*1.15
-			var p := ACROSS*(u+rng.randf_range(-.37,.37))+FRONT*(d+rng.randf_range(-.16,.16))
-			p.y=-.045-.019*rng.randf()
-			var grain := .48+.20*sin(u*1.56+d*.73)+.14*sin(3.1*d+.5*u)+.16*rng.randf()
-			var ice := Color("405687").lerp(Color("adcae0"),grain)
-			var idx := k.timber._verts.size()
-			k.timber._v(p,Y,ice)
-			if ix>0 and iz>0:
-				k.timber._face(idx-38,idx-1,idx)
-				k.timber._face(idx-38,idx,idx-37)
-	# Broken glacial rim and split ice spires beyond the playable ground.
-	for i: int in 62:
-		var pos := ACROSS*(i-31)*.57-FRONT*8.45-Y*.24
-		var high := rng.randf_range(.36,1.38)+.37*sin(i*.36)+.95*pow(0.5+0.5*sin(i*.97),3)
-		_spire(k,pos,.89,high,.42*sin(i*1.73))
-	for side: int in [-1,1]:
-		for i: int in 19:
-			var pos := Vector3(side*rng.randf_range(6.94,8.96),-.18,rng.randf_range(-3.81,6.31))
-			_spire(k,pos,.39,rng.randf_range(.42,2.4 if side<0 else .76),rng.randf_range(-.39,.39))
-		for i: int in 12:
-			var pos := Vector3(rng.randf_range(-5.65,5.65),-.16,side*rng.randf_range(5.18,6.13))
-			_spire(k,pos,.48,rng.randf_range(.45,1.94 if side<0 else .56),rng.randf_range(-.22,.22))
+	_survey(k)
+	# Pairs of lights point north to the saddle, leaving the approach clear.
+	for i:int in 4:
+		var p:=Vector3(-1.3-i*.54,0,-6.1-i*1.25)
+		k.tube(p-Y*.09,p+Y*.42,.065,.04,BRASS,6)
+		k.lit.ell(p+Y*.51,Vector3(.061,.13,.061),AMBER,Vector3.ZERO,5)
 	for c: Vector3 in [Vector3(-4.3,0,2.15),Vector3(4.73,0,2.48),Vector3(-1.53,0,-.36),Vector3(2.03,0,-3.4)]:
 		_crater(k,c,.62+.12*absf(c.x))
 	for i: int in 590:
@@ -221,6 +239,16 @@ func _terrain(k: Kit) -> void:
 		var p := Vector3(rng.randf_range(-6.42,6.42),-.038,rng.randf_range(-4.56,4.44))
 		var scale := rng.randf_range(.042,.168)
 		k.stone(p,Vector3(1,.67,.83)*scale,INDIGO.lerp(ICE,rng.randf()),i)
+	# Deep-water impact rings and the scar of a glancing strike. These are
+	# shallow depressions, so every tile on the shelf is still traversable.
+	for crater: Vector3 in [Vector3(-8.6,0,2),Vector3(7.78,0,3.48),Vector3(-1.13,0,-7.62),Vector3(2.02,0,7.24)]:
+		_crater(k,crater,1.3+.47*sin(crater.z))
+		for i:int in 10:
+			var a:=Vector3.RIGHT.rotated(Y,i*2.35+crater.x)
+			var r:=rng.randf_range(.061,.20)
+			k.stone(crater+a*(1.62+.46*sin(i*2.26))-Y*.049,Vector3(r,.75*r,r),SHALE.lerp(ICE,rng.randf()),crater.x*1.36+i)
+	_seam(k,Vector3(-5.76,0,3.22),Vector3(-8.1,0,2.3),7)
+	_seam(k,Vector3(-6.37,0,-4.12),Vector3(-8.14,0,-5.52),8)
 	_seam(k,FAULT,NEST,9)
 	_seam(k,FAULT,Vector3(-5.76,0,3.22),7)
 	_seam(k,FAULT,Vector3(-6.37,0,-4.12),11)
@@ -352,7 +380,7 @@ func _shell(k: Kit) -> void:
 		var top := Y*.94+a*.077
 		k.tri(a*.27+Y*.12,p+w,p-w,INDIGO)
 		k.tri(p-w,p+w,top,VIOLET.lightened(.12*(i%3)))
-		k.lit.tri(p-w*.18,p+w*.18,top,MINT)
+		k.tri(p-w*.18,p+w*.18,top,MINT)
 
 func _thorax(k: Kit) -> void:
 	# Local Z points towards the eye. The wings pivot about the body axis.

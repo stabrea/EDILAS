@@ -61,10 +61,12 @@ static func ward_error(s: State) -> String:
 		return "The first gate keeps the sprout."
 	if s.mode != "field" or s.region not in [1,2,3,4,5]:
 		return "A sprout needs open ground in a tainted region."
+	if s.tile(Vector2i(s.pos.round())).get("ground","") in ["water","hazard"]:
+		return "Step onto dry ground to plant a sprout."
 	if ward_at(s,Vector2i(s.pos.round())):
 		return "There is already a ward here."
 	if s.flags.eco.wards.size() >= MAX_WARDS:
-		return "All 24 sprouts are in bloom. The oldest will fade by the third dawn."
+		return "All 24 sprouts are in bloom. The oldest will fade in three days."
 	if s.count("herb") < 2 or s.count("crystal") < 1:
 		return "Bring 2 herbs and 1 crystal."
 	return ""

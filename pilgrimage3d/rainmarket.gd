@@ -56,6 +56,7 @@ class Kit extends SurfaceKit:
 
 static var _cache: Dictionary = {}
 var _wet := ShaderMaterial.new()
+var _borough := preload("res://pilgrimage3d/district_horizon.gd").new(true)
 var _lamps: Array[OmniLight3D] = []
 var _sign: Node3D
 var bus := preload("res://pilgrimage3d/rainmarket_bus.gd").new()
@@ -63,6 +64,8 @@ var bus := preload("res://pilgrimage3d/rainmarket_bus.gd").new()
 func _init() -> void:
 	_wet.shader = preload("res://pilgrimage3d/rainmarket.gdshader")
 	_wet.set_shader_parameter("fleck",Terrain._material(true).get_shader_parameter("fleck"))
+	var river:=_place("FarBank",_river,false)
+	river.get_node("Lights").material_override=_borough.paint
 	var road := _place("Paving",_road,false)
 	road.get_child(0).material_override = _wet
 	_place("Waterfront",_waterfront)
@@ -76,7 +79,7 @@ func _init() -> void:
 		var flats := preload("res://pilgrimage3d/rainmarket_flats.gd").new()
 		flats.build()
 		_cache["Apartments"] = flats.bake(true)
-	_place("Apartments",Callable(),false)
+	_borough.sightline(_place("Apartments",Callable(),false))
 	bus.name = "Bus"
 	add_child(bus)
 	bus.drive(0.0)
@@ -117,6 +120,7 @@ func sync(s:State,reduced:bool) -> void:
 	var t := 0.0 if reduced else s.elapsed
 	var power: bool = s.flags.get("market_lights",false)==true
 	var evening := 1.0-smoothstep(-0.18,0.48,sin((s.minute+s.clock-360.0)*PI/720.0))
+	_borough.update(t,evening,s.pos)
 	bus.drive(t)
 	_wet.set_shader_parameter("elapsed",t)
 	_wet.set_shader_parameter("power",1.0 if power else 0.0)
@@ -125,6 +129,9 @@ func sync(s:State,reduced:bool) -> void:
 	_lamps[2].visible = power
 	for lamp in _lamps:
 		lamp.light_energy = lerpf(0.76,1.84,evening)
+
+func _river(k:Kit) -> void:
+	_borough.build(k.lit)
 
 func _road(k:Kit) -> void:
 	k.panel(0,0,58,52,-.84,TEAL)
@@ -182,22 +189,22 @@ func _waterfront(k:Kit) -> void:
 					k.beam(p+Y*h,p+Y*h+X*1.072*side,.019 if h<.2 else .033,SHADE)
 		for i in 10:
 			var p := Vector3(side*6.92,0,4.65-i*1.061)
-			k.box(p-Y*.181,Vector3(.264,.416,1.053),ZINC)
-			if side<0: continue
+			k.box(p-Y*.223,Vector3(.264,.416,1.053),ZINC)
+			if side<0 or i in [3,4]: continue
 			_bollard(k,p,i%3==0)
-			if i<9: k.beam(p+Y*.292,p+Y*.292-Z*1.06,.031,SHADE)
+			if i<9 and i!=2: k.beam(p+Y*.292,p+Y*.292-Z*1.06,.031,SHADE)
 		for i in 3:
 			_planter(k,Vector3((2.25+2.031*i)*side,0,4.677),X,i+side)
 		for z:float in [-2.94,2.95]:
 			_planter(k,Vector3(6.82,0,z),Z,3)
 			_planter(k,Vector3(-6.68,0,z),Z,5)
 			_lamp(k,Vector3(-6.689,0,z))
-		k.box(Vector3(side*1.023,-.183,10.68),Vector3(.143,.445,12.1),ZINC)
-		k.glow(Vector3(side*1.023,.05,10.68),Vector3(.064,.024,12.1),SAFFRON)
+		k.box(Vector3(side*1.023,-.183,10.55),Vector3(.143,.445,12.1),ZINC)
+		k.glow(Vector3(side*1.023,.05,10.55),Vector3(.064,.024,12.1),SAFFRON)
 		for i in 10:
-			var p := Vector3(side*1.03,0,4.862+1.216*i)
+			var p := Vector3(side*1.03,0,4.862+1.162*i)
 			_bollard(k,p,true)
-			k.box(p+Y*.366+Z*.607,Vector3(.07,.075,1.22),SHADE)
+			k.box(p+Y*.366+Z*.581,Vector3(.07,.075,1.17),SHADE)
 	for j in 39:
 		var wood := WOOD.lerp(BRONZE,.37+.21*sin(j*91.42))
 		k.box(Vector3(0,-.087,4.894+j*.31),Vector3(2.01,.15,.297),wood)
@@ -209,12 +216,12 @@ func _waterfront(k:Kit) -> void:
 		var bank := Vector3(11.42,-.048,j*.8-5.244)
 		k.box(bank,Vector3(.675,.145,.78),ZINC)
 		k.box(bank+X*1.806,Vector3(2.9,.111,.793),Color("887d77"))
-		if j%3==0:
+		if j%3==0 and j!=9:
 			_bollard(k,bank,true)
-		if j%3==2:
+		if j%3==2 and j!=8:
 			_planter(k,bank+X*.133,Z,j)
 	for j in 4:
-		_alder(k,Vector3(12.798,-.051,-4.48+2.72*j))
+		_alder(k,Vector3(12.553,-.051,[-4.48,-1.76,2.55,4.13][j]))
 	# Stained leaves gather along the gutters after the rain.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 19288

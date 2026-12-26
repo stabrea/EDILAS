@@ -1,5 +1,6 @@
 extends Control
 ## The guest sees only the host's local survey. No input belongs to this view.
+const Link = preload("res://multiplayer/link.gd")
 const Relief = preload("res://multiplayer/lantern_relief.gd")
 const FLOOR := [Color("#22515c"),Color("#83acba"),Color("#1366a3"),Color("#ad8858"),Color("#96374c")]
 const GOLD := Color("#ffdc99")
@@ -106,6 +107,9 @@ func sync(data: Dictionary, stalled := false, locked := false) -> void:
 	else:
 		accessibility_description = "Pilgrim %d percent. %s. Enemies %d. You control the lantern." % [
 			packet.hp,_mend(),packet.threats.size()]
+		var warning := _warning()
+		if not warning.is_empty():
+			accessibility_description += " "+warning.label+" incoming."
 		for event in _results():
 			accessibility_description += " "+event.label+"."
 	_refresh()
@@ -133,8 +137,23 @@ func _paint() -> void:
 static func _point(p: Vector2, center: Vector2, scale_px: float) -> Vector2:
 	return center + Vector2(p.x-p.y,(p.x+p.y)*Relief.SLOPE)*scale_px
 
+func _warning() -> Dictionary:
+	if _stalled or _locked or packet.get("paused",true) or not packet.get("armed",true):return {}
+	return packet.get("warning",{})
+
+func _aid() -> int:
+	if _stalled or _locked or packet.get("paused",true) or packet.get("cooldown",0)>0 or not packet.get("armed",true):return -1
+	return packet.get("aid",-1)
+
 func _mend() -> String:
-	return "Mend ready" if packet.cooldown==0 else "Mend %ds"%packet.cooldown
+	if packet.cooldown>0:return "Mend %ds"%packet.cooldown
+	if _locked or not packet.get("armed",true):return "Release controls"
+	match _aid():
+		Link.Aid.FULL:return "HP full"
+		Link.Aid.FAR:return "Move closer"
+		Link.Aid.COVER:return "Clear the path"
+		Link.Aid.CHARGING:return "Casting…"
+	return "Mend ready"
 
 func _caption(label: String, baseline: float, color: Color, direction: HorizontalAlignment) -> void:
 	var font := get_theme_default_font()
@@ -200,7 +219,8 @@ func _status() -> void:
 	var host := "HP %d%%" if narrow else "Pilgrim %d%%"
 	var guest := "You" if narrow else "You · Lantern"
 	_caption(host % packet.hp,top,GOLD,HORIZONTAL_ALIGNMENT_LEFT)
-	_caption(_mend(),top,ICE,HORIZONTAL_ALIGNMENT_RIGHT)
+	var aid := _aid()
+	_caption(_mend(),top,CORAL if aid in [Link.Aid.FAR,Link.Aid.COVER] else ICE,HORIZONTAL_ALIGNMENT_RIGHT)
 	var events := _results()
 	if events.is_empty():
 		_caption("Enemies %d"%packet.threats.size(),bottom,CORAL,HORIZONTAL_ALIGNMENT_LEFT)
@@ -221,7 +241,13 @@ func _status() -> void:
 		draw_rect(bar,Color("#344954"))
 		bar.size.x *= float(packet.hp)/100.0
 		if bar.size.x>0: draw_rect(bar,GOLD if packet.hp>25 else CORAL)
-		if size.x>=360:
+		var tell := _warning()
+		# Keep the center heading out of the health and Mend labels at
+		# large text scales. Compact boards still have the contracting ring.
+		var room := size.x-2.0*inset>=_font_size*20
+		if not tell.is_empty() and room:
+			_caption(tell.label+"!",top,CORAL,HORIZONTAL_ALIGNMENT_CENTER)
+		elif room:
 			var seam := Vector2(size.x*0.5,top-_font_size*0.39)
 			var half := size.x*0.075
 			for sign_x in [-1,1]:
@@ -263,10 +289,23 @@ func _marks(center: Vector2) -> void:
 	if lead.distance_to(ally)>radius*3.0:
 		var end := (ally-lead).normalized()*radius*1.5
 		draw_line(lead+end,ally-end,Color(INK,0.8),line+1.7,true)
-		draw_line(lead+end,ally-end,Color(ice,0.9 if _contrast else 0.65),line,true)
+		var aid := _aid()
+		if aid in [Link.Aid.FAR,Link.Aid.COVER]:
+			draw_dashed_line(lead+end,ally-end,coral,line,5)
+			var mid := (lead+ally)*0.5
+			var arm := (lead-ally).normalized()*maxf(4.5,radius*0.82)
+			var side := arm.orthogonal()
+			var glyph := PackedVector2Array([mid-arm+side,mid+arm,mid-arm-side])
+			if aid==Link.Aid.COVER:
+				glyph = PackedVector2Array([mid+arm+side,mid-arm-side,mid,mid+arm-side,mid-arm+side])
+			draw_polyline(glyph,INK,line+2.6,true)
+			draw_polyline(glyph,coral,line,true)
+		else:
+			draw_line(lead+end,ally-end,Color(ice,0.9 if _contrast else 0.65),line,true)
 	var cast: Dictionary = {} if _locked else packet.get("cast",{})
 	var mend: Dictionary = {} if _locked else packet.get("mend",{})
 	if mend.get("success",false): _impact(ally,lead,radius,Color("#94ffb8"),mend.age)
+	var warning := _warning()
 	for i in _shown.threats.size():
 		var spot := _point(_shown.threats[i],center,_unit)
 		var r := radius*(0.75 if relief else 1.0)
@@ -277,6 +316,8 @@ func _marks(center: Vector2) -> void:
 		if i==cast.get("slot",-1):
 			if cast.charging: draw_arc(spot,radius*2,0,TAU,24,gold,line,true)
 			elif cast.success: _impact(ally,spot,radius,ice,cast.age)
+		if i==warning.get("slot",-1):
+			_danger(spot,radius,line,coral,warning.remaining)
 		var triangle := PackedVector2Array([spot+Vector2(-1,-0.32)*r,spot+Vector2(1,-0.32)*r,
 			spot+Vector2(0,1.24)*r,spot+Vector2(-1,-0.32)*r])
 		draw_polyline(triangle,INK,line+2.3,true)
@@ -287,6 +328,16 @@ func _marks(center: Vector2) -> void:
 	draw_arc(ally,radius*1.56,0.0,TAU,32,ice,line,true)
 	if not relief or _contrast:
 		draw_circle(ally,radius*0.53,ice,true,-1,true)
+
+func _danger(spot: Vector2, radius: float, line: float, tint: Color, remaining: float) -> void:
+	# Never predict a hit between packets. The ring closes on host time.
+	var r := radius*(2.54 if _reduced else 2.42+remaining*0.82)
+	draw_arc(spot,r,0,TAU,32,INK,line+2.3,true)
+	draw_arc(spot,r,0,TAU,32,tint,line,true)
+	var peak := spot-Vector2(0,r+radius*0.75)
+	var glyph := PackedVector2Array([peak+Vector2(-radius*0.72,0),peak+Vector2(0,radius*0.63),peak+Vector2(radius*0.72,0)])
+	draw_polyline(glyph,INK,line+3,true)
+	draw_polyline(glyph,tint,line+0.8,true)
 
 func _impact(start: Vector2, end: Vector2, radius: float, tint: Color, age: float) -> void:
 	if age>=0.60: return

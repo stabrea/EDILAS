@@ -1,6 +1,7 @@
 extends Node3D
 ## The high concourse. All architecture is drawn in metres against the
 ## campaign's walkable cells. Passengers and the glidecar share the campaign clock.
+const Transit=preload("res://world/transit.gd")
 const State = preload("res://core/state.gd")
 const Signs = preload("res://pilgrimage3d/shop_signs.gd")
 const Figure = preload("res://pilgrimage3d/figures.gd")
@@ -80,6 +81,7 @@ class Kit extends BATCH:
 		return layers
 
 static var _cache: Dictionary = {}
+var _borough := preload("res://pilgrimage3d/district_horizon.gd").new(false)
 var _train: Node3D
 var _taxis: Array[Node3D] = []
 var _display: Node3D
@@ -90,19 +92,30 @@ var _commute := preload("res://pilgrimage3d/commute.gd").new()
 var _last := -1.0
 var _route := "normal"
 var _lamp: OmniLight3D
+var _station_lights:Array[OmniLight3D]=[]
 var _pulse: Node3D
 var _rail: Node3D
 
 func _init() -> void:
-	_place("Below",_city,false)
+	var streets:=_place("Below",_city,false)
+	streets.get_node("Lights").material_override=_borough.paint
 	_place("Concourse",_plaza)
-	_place("Viaduct",_track,false)
+	_borough.sightline(_place("Viaduct",_track,false))
 	_place("Laboratory",_laboratory).position = LAB
 	_place("NightKitchen",_kiosk).position = SHOP
 	_place("Exchange",_exchange).position = STOP
 	_train = _place("Tram",_tram,false)
+	# The moving doors share the carriage transform. Their one-unit model
+	# opens to adult height with its sill at the top landing.
+	_train.scale.y=1.76
 	add_child(_commute)
 	_commute.mount(_train)
+	_borough.sightline(_train)
+	# The carriage sill is higher than the concourse. Keep all walking
+	# surfaces intact, cutting only parts above that height toward the eye.
+	for cut in _borough.cuts:cut.set_shader_parameter("floor_top",Transit.DECK+.046)
+	for leaf:MeshInstance3D in _commute.door:
+		leaf.material_override=_train.get_node("Structure").material_override
 	for i in 4:
 		var cab := _place("Courier"+str(i%2),_vehicle.bind(i%2),false)
 		cab.name = "Courier"+str(i)
@@ -116,6 +129,14 @@ func _init() -> void:
 	_keeper.position = LAB+Vector3(-.13,0,-.24)
 	_keeper.rotation.y = .37
 	add_child(_keeper)
+	for side:float in [-1.,1.]:
+		var light:=OmniLight3D.new()
+		light.position=Vector3(side*2.25,2.91,-4.38)
+		light.light_color=Color("72d8e8") if side<0. else Color("ffbb83")
+		light.omni_range=5.2
+		light.omni_attenuation=1.44
+		add_child(light)
+		_station_lights.append(light)
 	_set_time(0.0)
 
 func _place(key: String, draw: Callable, shadows := true) -> Node3D:
@@ -140,6 +161,10 @@ func _place(key: String, draw: Callable, shadows := true) -> Node3D:
 func sync(s: State,reduced: bool) -> void:
 	var t:=0.0 if reduced else s.elapsed
 	_set_time(t)
+	if s.flags.has(Transit.CAB):_train.position.x=Transit.train_x(s)
+	var dusk:=1.0-smoothstep(-.18,.48,sin((s.minute+s.clock-360.0)*PI/720.0))
+	_borough.update(t,dusk,s.pos)
+	for lamp in _station_lights:lamp.light_energy=lerpf(.67,2.21,dusk)
 	var route:=preload("res://world/crossings.gd").circuit(s)
 	_commute.sync(s,t,route,reduced)
 	var blue:=route=="rail"
@@ -189,7 +214,7 @@ func _set_time(t: float) -> void:
 	# ends of the loop are well beyond the farthest view of the viaduct.
 	var phase := fposmod(t+8.0,16.0)-8.0
 	var run := maxf(absf(phase)-1.75,0.0)
-	_train.position = Vector3(1.0+signf(phase)*run*run*.85,1.42,-5.86)
+	_train.position = Vector3(.81+signf(phase)*run*run*.85,1.42,-5.86)
 	for i: int in _taxis.size():
 		var cab := _taxis[i]
 		var pos := fposmod(t*(2.94+i*.54)+23.0+i*11.9,44.0)-22.0
@@ -198,13 +223,13 @@ func _set_time(t: float) -> void:
 			0:
 				cab.position = Vector3(pos,-1.3+bob,6.02)
 			1:
-				cab.position = Vector3(-7.86,3.30+bob,-pos)
+				cab.position = Vector3(-7.86,4.37+bob,-pos)
 				cab.rotation.y = PI*.5
 			2:
-				cab.position = Vector3(8.55,-.34+bob,pos)
+				cab.position = Vector3(8.55,4.40+bob,pos)
 				cab.rotation.y = -PI*.5
 			3:
-				cab.position = Vector3(-pos,4.41+bob,-8.14)
+				cab.position = Vector3(-pos,5.56+bob,-8.14)
 				cab.rotation.y = PI
 		cab.rotation.x = sin(t*1.17+i)*.043
 	_orbit.position = LAB+Vector3(.29,1.42+.044*sin(t*2.2),.24)
@@ -257,32 +282,27 @@ func _plaza(k: Kit) -> void:
 			var axis := Z if flip else X
 			var length := 9.7 if flip else 13.54
 			var border := sideward*(6.59 if flip else 4.59)*side
-			k.box(border-Y*.045,axis*length+Y*.17+sideward*.18,STEEL)
+			k.box(border-Y*.091,axis*length+Y*.17+sideward*.18,STEEL)
 			k.box(border-Y*.34+sideward*.17*side,axis*length+Y*.46+sideward*.13,SLATE)
 			k.glow(border-Y*.31+sideward*.245*side,axis*length+Y*.047+sideward*.028,ICE)
-			var height := .76 if side<0 else .22
+			# Break both rails and the posts for the full pedestrian route.
+			# The smaller northern opening aligns with the moving tram doors.
+			var gap:=Vector2(-.50,2.50) if flip else (Vector2(-5.62,3.62) if side<0 else Vector2(-1.5,1.5))
+			var spans:=[Vector2(-length*.5,gap.x),Vector2(gap.y,length*.5)]
+			if not flip and side<0:
+				spans.append(Vector2(-4.38,-1.62))
+				spans.append(Vector2(-.38,2.38))
 			for i in range(-4 if flip else -6,5 if flip else 7):
-				if (side>0 and not flip and i==0) or (side<0 and flip and i==-1): continue
-				var p := border+axis*i
-				k.box(p+Y*(height*.5),Y*height+X*.108+Z*.108,NIGHT)
-				k.glow(p+Y*height,Vector3(.14,.043,.14),GOLD if i%3==0 else ICE)
+				if i>gap.x and i<gap.y:continue
+				var p:=border+axis*i
+				k.box(p+Y*.411,Vector3(.108,.822,.108),NIGHT)
+				k.glow(p+Y*.82,Vector3(.14,.043,.14),GOLD if i%3==0 else ICE)
 				k.box(p-Y*.52+sideward*side*.11,Vector3(.21,.71,.21),NIGHT)
-			if side<0 and flip:
-				for pair:Vector2 in [Vector2(-6.72,-1.40),Vector2(-.22,6.72)]:
-					var support:=border+X*(pair.x+pair.y)*.5
-					var width:=pair.y-pair.x
-					k.box(support+Y*(height-.025),X*width+Y*.064+Z*.073,COPPER)
-					k.glow(support+Y*.42,X*width+Y*.021+Z*.024,ICE.darkened(.20))
-			elif side<0:
-				k.box(border+Y*(height-.025),axis*length+Y*.064+sideward*.073,COPPER)
-				k.glow(border+Y*.42,axis*length+Y*.021+sideward*.024,ICE.darkened(.20))
-			else:
-				k.glow(border-Y*.15+sideward*.27,axis*length+Y*.029+sideward*.041,GOLD)
-				for i: int in [-1,1]:
-					var anchor := border+axis*(i*length*.294)
-					var span := axis*(length*.38)
-					k.box(anchor+Y*.142,span+Y*.065+sideward*.078,NIGHT)
-					k.glow(anchor+Y*.18,span+Y*.021+sideward*.052,ICE.darkened(.29))
+			for pair:Vector2 in spans:
+				var support:=border+axis*(pair.x+pair.y)*.5
+				var span:=axis*(pair.y-pair.x)
+				k.box(support+Y*.78,span+Y*.064+sideward*.073,COPPER)
+				k.glow(support+Y*.42,span+Y*.021+sideward*.024,ICE.darkened(.20))
 			if not flip:
 				for col: int in [-4,4]:
 					var point := border+X*col-Y*.65
@@ -335,7 +355,7 @@ func _plaza(k: Kit) -> void:
 func _beacon(k: Kit) -> void:
 	# Projection cabinet, bolted outside the west railing. The potion icon
 	# doubles as a landmark when approaching from behind the laboratory.
-	var stem := Vector3(-6.83,0,-.38)
+	var stem := Vector3(-6.83,0,-1.23)
 	k.box(stem+Y*1.06,Vector3(.263,2.32,.303),NIGHT)
 	k.box(stem+Y*1.79,Vector3(.246,1.50,1.1),SLATE)
 	k.box(stem+Y*1.82,Vector3(.258,1.39,.99),NIGHT)
@@ -366,119 +386,38 @@ func _circuit(k: Kit,a: Vector3,b: Vector3,tint: Color) -> void:
 		var at := start.lerp(end,.10+.26*j)+Y*.009
 		k.line(at-offset,at+offset,.036,tint)
 
-# In the distance we see only roofs, east and south elevations. All skyline
-# lights and the haze between rows occupy one depth-tested, unshaded batch.
 func _city(k: Kit) -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 4823
-	k.patch(Vector3(0,-14,0),X*74,Z*74,Color("34305b"))
-	# Successive layers at the foot of the tower. A narrow deep lane of
-	# light remains visible between the foundations beneath the travellers.
-	for i in range(-4,5):
-		for j in range(-3,4):
-			var p := Vector3(i*1.78,rng.randf_range(-10.69,-6.87),j*1.91)
-			var ink := Color("487898") if (i+j)%3 else Color("935590")
-			_tower(k,p,.718,Color("2c325b"),ink,rng,true)
-			k.patch(p-Y*2.98+Z*.713,X*.716,Y*2.70,Color("1d2548"))
-			k.patch(p-Y*2.98+X*.713,Z*.716,Y*2.70,Color("182044"))
-			k.patch(p+Y*.014,X*.343,Z*.159,ink)
-	for i in 4:
-		var a := Vector3(-18,-6.08,i*2.615-.82)
-		k.line(a,a+X*35,.22,Color("27365a"))
-		k.line(a+Y*.01,a+Y*.01+X*35,.071,Color("49abc9") if i%2 else Color("b96388"))
-	for ix in range(-7,6):
-		for iz in range(-7,6):
-			var x := ix*3.75+rng.randf_range(-.3,.3)
-			var z := iz*3.75+rng.randf_range(-.3,.3)
-			if absf(x)<8.5 and absf(z)<6.25: continue
-			if x+z>17.0 or absf(x-z)>30 or x+z< -28: continue
-			# Keep a full one-block flight corridor behind the track. The west
-			# delivery lane crosses the viaduct above the train's roof.
-			if iz==-2: continue
-			var behind := x < -8.5 or z < -6.25
-			var top := rng.randf_range(-6.2,-2.52)
-			if behind:
-				top = rng.randf_range(-2.2,4.5)
-				if x+z>3: top = minf(top,1.35)
-			var radius := rng.randf_range(.91,1.48)
-			var tint: Color = [ICE,GOLD,ROSE,JADE,Color("b29af8")][rng.randi_range(0,4)]
-			var center := Vector3(x,top,z)
-			var dim := clampf(.04+absf(top)*.034+maxf(0,-x-z)*.012,0,.68)
-			var hull := Color("101d35").lerp(Color("64568e"),dim)
-			var ink := tint.lerp(Color("554c7d"),dim)
-			_tower(k,center,radius,hull,ink,rng)
-			if rng.randf()<.42:
-				_tower(k,center+Y*.51,radius*.64,hull.lightened(.05),ink,rng,true)
-				if rng.randf()<.65:
-					var tip := center+Y*1.73
-					k.patch(center+Y*1.1,EAST*.035,Y*.62,hull)
-					k.patch(tip,EAST*.048,Y*.1,ink)
-					k.glint(tip,ink,.26)
-			if not behind:
-				var beacon := center+Y*.046
-				k.patch(beacon,X*(radius*.687),Z*.047,ink.darkened(.16))
-				k.patch(beacon,X*.035,Z*(radius*.701),ink.darkened(.16))
-				k.arc(beacon+Y*.014,radius*.56,.046,0,TAU,ink.darkened(.19))
-				k.light_pool(beacon,ink,radius*.95,radius*.95,.25)
-	# Travelling beneath the concourse, skyline traffic follows the old
-	# aqueduct. A broad curve breaks the straight lines of the commercial belt.
-	var center := Vector3(-5,-3.40,-5)
-	for i in 50:
-		var u := X.rotated(Y,-.75*PI+PI*i/50.0)
-		var v := X.rotated(Y,-.75*PI+PI*(i+1)/50.0)
-		k.lit.quad(center+u*13,center+u*14,center+v*14,center+v*13,Color("283c5e"))
-		for d: float in [13.04,13.94]:
-			k.line(center+Y*.014+u*d,center+Y*.014+v*d,.072,Color("5892ac"))
-
-func _tower(k: Kit,cap: Vector3,r: float,hull: Color,tint: Color,rng: RandomNumberGenerator,spire := false) -> void:
-	var drop := .55 if spire else 14.0+cap.y
-	k.patch(cap,X*r,Z*r,hull.lightened(.096))
-	k.patch(cap+Y*.015,X*(r-.095),Z*(r-.095),hull)
-	for front: Vector3 in [X,Z]:
-		var across := front.cross(Y)
-		var p := cap+front*r
-		k.patch(p-Y*drop*.5,across*r,Y*drop*.5,hull.darkened(.19 if front==X else .09))
-		var facade := p+front*.016
-		k.patch(facade-Y*.147,across*r*.94,Y*.034,tint)
-		if spire: continue
-		var pitch := rng.randf_range(.42,.64)
-		var lights := mini(8 if cap.length()>14.0 else 11,floori(drop/pitch)-1)
-		for j in lights:
-			var row := facade-Y*(.52+j*pitch)
-			var slit := pitch*rng.randf_range(.064,.17)
-			if j%5==3:
-				k.patch(row,across*r*.85,Y*slit,tint.darkened(.42))
-				continue
-			for q in 4:
-				if rng.randf()<.47: continue
-				var window := row+across*r*(q-1.5)*.438
-				k.patch(window,across*r*.147,Y*slit,tint.darkened(rng.randf_range(.13,.49)))
-		if rng.randf()<.52:
-			var mid := facade-across*(r-.13)-Y*drop*.48
-			k.patch(mid,across*.052,Y*drop*.48,tint.darkened(.33))
-		if rng.randf()<.397:
-			var ad := facade+front*.039+across*(.53*r)-Y*1.54
-			k.patch(ad,across*.307,Y*1.151,tint.darkened(.48))
-			k.patch(ad+front*.01,across*.258,Y*1.09,hull.darkened(.41))
-			for n in 4:
-				var bead := ad+Y*(n-.5)*.479-Y*.43+front*.025
-				k.patch(bead,(across+Y)*.096,(across-Y)*.096,tint)
-				if n%2==0: k.patch(bead+front*.012,across*.061,Y*.063,hull)
-			k.halo(ad+front*.091,across*.771,Y*1.86,tint,.192)
+	_borough.build(k.lit)
 
 func _track(k: Kit) -> void:
-	# A short fan of steps runs from the platform to the first carriage.
-	for step in 9:
-		var p:=Vector3(-.81,step*.177+.083,-4.26-step*.106)
-		k.box(p,Vector3(1.12,.177,.16),SLATE)
-		k.glow(p+Vector3(0,.082,.08),Vector3(1.09,.018,.024),GOLD)
+	# Three level station sills share the same offsets as the door collider.
+	for station:String in Transit.STOPS:
+		var x:float=Transit.STOPS[station]
+		var tint:=ICE if x==-1. else JADE if x<0. else ROSE
+		for step in 9:
+			var front:=Transit.BOTTOM-step*.2
+			var y:=Transit.DECK*(step+1.)/9.
+			var edge:=Vector3(x,y,front)
+			k.quad(edge-X*.6,edge+X*.6,edge+X*.6-Z*.2,edge-X*.6-Z*.2,SLATE)
+			k.quad(edge-X*.6,edge+X*.6,edge+X*.6-Y*.18,edge-X*.6-Y*.18,NIGHT)
+			k.patch(edge-Y*.022+Z*.004,X*.56,Y*.012,tint if step==8 else GOLD)
+		var top:=Vector3(x,Transit.DECK,Transit.LANDING)
+		k.panel(x,Transit.LANDING-.064,1.2,.13,Transit.DECK,SLATE)
+		var base:=Vector3(x,0.,Transit.BOTTOM)
+		for side:float in [-1.,1.]:
+			var u:=base+X*side*.6
+			var v:=top+X*side*.6
+			k.quad(u,v,v-Y*Transit.DECK,u-Y*.13,NIGHT)
+			k.quad(u+Y*.86,v+Y*.86,v+Y*.9,u+Y*.9,COPPER)
+			k.patch(u+Y*.44,X*.022,Y*.44,tint)
+			k.patch(v+Y*.44,X*.022,Y*.44,tint)
 	var start := Vector3(0,1.09,-5.86)
-	k.box(start,Vector3(60,.37,1.65),NIGHT)
+	k.box(start,Vector3(88,.37,1.65),NIGHT)
 	for side: float in [-1,1]:
 		var lip := start+Z*(.805*side)
-		k.box(lip,Vector3(60,.25,.086),STEEL)
-		k.glow(lip+Z*.053,Vector3(60,.052,.034),ICE)
-		k.box(start+Y*.245+Z*(side*.44),Vector3(60,.14,.14),SLATE)
+		k.box(lip,Vector3(88,.25,.086),STEEL)
+		k.glow(lip+Z*.053,Vector3(88,.052,.034),ICE)
+		k.box(start+Y*.245+Z*(side*.44),Vector3(88,.14,.14),SLATE)
 	for i in range(-6,7):
 		var post := start+X*(4*i+2)
 		k.box(post-Y*5.42,Vector3(.62,10.55,.78),SLATE)
@@ -490,51 +429,133 @@ func _track(k: Kit) -> void:
 			k.patch(post+Z*.407-Y*(1.4+.60*h),X*.108,Y*.145,ICE.darkened(.17))
 	# High arches and the illuminated station sunburst.
 	for side: float in [-1,1]:
-		var p := Vector3(2.25*side,0,-4.93)
-		k.box(p+Y*1.52,Vector3(.25,3.18,.223),NIGHT)
-		k.glow(p+Y*1.68+Z*.12,Vector3(.069,2.52,.031),ICE)
-		k.box(p+Y*3.02,Vector3(.41,.32,.34),COPPER)
-		k.box(p+Y*2.97-Z*1.05,Vector3(.14,.15,2.14),COPPER)
-		k.box(p+Y*2.59-Z*.31,Vector3(.13,1.18,.17),STEEL,Vector3(-.55,0,0))
-	k.box(Vector3(0,3.12,-4.90),Vector3(4.73,.228,.171),NIGHT)
-	k.glow(Vector3(0,3.14,-4.797),Vector3(4.6,.046,.03),GOLD)
-	var emblem := Vector3(0,3.006,-4.732)
+		var p := Vector3(2.25*side,0,-4.79)
+		k.box(p+Y*2.15,Vector3(.25,4.48,.223),NIGHT)
+		k.glow(p+Y*2.27+Z*.12,Vector3(.069,3.70,.031),ICE)
+		k.box(p+Y*4.38,Vector3(.41,.32,.34),COPPER)
+		k.box(p+Y*4.33-Z*1.05,Vector3(.14,.15,2.14),COPPER)
+		k.box(p+Y*4.03-Z*.19,Vector3(.13,.78,.17),STEEL,Vector3(-.42,0,0))
+	k.box(Vector3(0,4.48,-4.79),Vector3(4.73,.228,.171),NIGHT)
+	k.glow(Vector3(0,4.50,-4.687),Vector3(4.6,.046,.03),GOLD)
+	var emblem := Vector3(0,4.366,-4.62)
 	k.box(emblem,Vector3(.727,.727,.085),SLATE,Vector3(0,0,PI*.25))
 	k.patch(emblem+Z*.048,(X+Y)*.21,(Y-X)*.21,GOLD)
 	k.patch(emblem+Z*.055,(X+Y)*.166,(Y-X)*.166,NIGHT)
 	k.patch(emblem+Z*.061,(X*.84+Y)*.071,(Y-X*.84)*.071,ICE)
 	k.glint(emblem+Z*.075,ICE,.48)
 
+	# Ribbed barrel vault. The two flanks are opaque and the crown is
+	# an open skylight, keeping the track legible from the opposite side.
+	for i in 12:
+		var a:=PI*i/12.
+		var b:=PI*(i+1)/12.
+		var u:=Vector3(0,4.28+.85*sin(a),-5.9+1.53*cos(a))
+		var v:=Vector3(0,4.28+.85*sin(b),-5.9+1.53*cos(b))
+		if i<4 or i>=8:
+			k.quad(u-X*4.16,v-X*4.16,v+X*4.16,u+X*4.16,SLATE if i%2 else NIGHT)
+		for x:float in [-4.13,-2.25,0.,2.25,4.13]:
+			k.quad(u+X*x,v+X*x,v+X*x-Y*.116,u+X*x-Y*.116,COPPER)
+			k.quad(u+X*(x-.047),v+X*(x-.047),v+X*(x+.047),u+X*(x+.047),STEEL)
+	for s:float in [-1.,1.]:
+		k.box(Vector3(0,4.24,-5.9+1.535*s),Vector3(8.42,.14,.09),NIGHT)
+		k.glow(Vector3(0,4.164,-5.9+1.535*s),Vector3(8.29,.028,.07),PAPER)
+
 func _tram(k: Kit) -> void:
+	# All local heights below are in the car frame (1.76 m per vertical unit).
+	# A clear aisle runs above the deck at y=.11. The pane openings pass
+	# through both skins, exposing the seat backs and the skyline behind.
+	var paint:=Color("b33348")
+	var velvet:=Color("9f3045")
+	var lining:=Color("d6ac78")
 	for car in 2:
-		var o := X*(float(car)-.5)*3.62
-		k.box(o+Y*.18,Vector3(3.42,.335,1.15),PLUM.darkened(.55))
-		k.box(o+Y*.49,Vector3(3.49,.426,1.192),Color("b83e54"))
-		k.box(o+Y*.83,Vector3(3.31,.527,1.136),NIGHT)
-		k.box(o+Y*1.14,Vector3(3.38,.134,1.20),PAPER)
-		k.box(o+Y*1.24,Vector3(2.36,.108,.74),STEEL)
-		for s: float in [-1,1]:
-			k.box(o+X*s*.86+Y*1.305,Vector3(.51,.05,.58),SLATE)
-			k.glow(o+Y*.29+Z*(.61*s),Vector3(3.4,.066,.025),GOLD)
-			k.glow(o+Y*.659+Z*(.61*s),Vector3(3.32,.047,.024),PAPER)
-			k.patch(o+Y*.842+X*(s*1.672),Z*.443,Y*.147,Color("5398be"))
-			for side: float in [-1,1]:
-				k.patch(o+Y*.467+X*(s*1.753)+Z*.386*side,Y*.073,Z*.081,ICE if s>0 else ROSE)
-		for i in 8:
-			var p := o+X*((i-3.5)*.395)+Y*.864+Z*.578
-			if i in [3,4]:
-				if car==0:
-					k.patch(p-Y*.227+Z*.043,X*.202,Y*.46,NIGHT)
-					continue
-				k.box(p-Y*.183,Vector3(.34,.77,.063),STEEL)
-				k.patch(p+Z*.036,X*.124,Y*.128,Color("267390"))
-			else:
-				k.patch(p,X*.161,Y*.145,Color("ffbc69"))
-				k.patch(p+Y*.066+Z*.004,X*.155,Y*.065,Color("ffedb4"))
-				if i%3:
-					k.patch(p+Z*.007-Y*.085,X*.055,Y*.064,NIGHT)
-					k.patch(p+Z*.007-Y*.013,X*.038,Y*.044,NIGHT)
-	k.box(Y*.654,Vector3(.28,.77,.88),NIGHT)
+		var o:=X*(float(car)-.5)*3.62
+		k.box(o+Vector3(0,.055,-.2865),Vector3(3.42,.11,1.787),NIGHT)
+		k.panel(o.x,-.285,3.34,1.699,.111,Color("845743"))
+		for i in 7:
+			k.panel(o.x,-.78+.191*i,3.34,.006,.112,Color("432c2b"))
+		k.box(o+Vector3(0,1.252,-.286),Vector3(3.44,.064,1.603),STEEL)
+		k.box(o+Vector3(0,1.298,-.286),Vector3(2.52,.044,.99),SLATE)
+		# Back wall, upholstered rail seat, recessed plinth and five stitched divisions.
+		k.box(o+Vector3(0,.366,-1.147),Vector3(3.4,.512,.066),paint)
+		_tram_post(k,o+Vector3(0,.214,-.941),Vector3(2.97,.204,.318),SLATE)
+		k.box(o+Vector3(0,.342,-.897),Vector3(3.13,.076,.43),velvet)
+		k.box(o+Vector3(0,.482,-1.047),Vector3(3.13,.277,.088),PLUM,Vector3(-.141,0,0))
+		k.patch(o+Vector3(0,.325,-.681),X*1.555,Y*.006,COPPER)
+		for i in 5:
+			var row:=o+X*.52*(i-2)
+			k.panel(row.x,-.849,.009,.336,.381,Color("53192e"))
+			k.patch(row+Vector3(0,.491,-.999),X*.005,(Y-Z*.141)*.111,Color("592d51"))
+			k.patch(row+Vector3(0,.464,-.992),X*.012,Y*.007,COPPER)
+		k.patch(o+Vector3(0,.336,-1.181),X*1.702,Y*.023,GOLD)
+		# A continuous ceiling lamp with separate bead trim and a grab rail.
+		k.patch(o+Vector3(0,1.219,-.455),X*1.407,Z*.088,PAPER)
+		k.patch(o+Vector3(0,1.218,-.455),X*1.39,Z*.046,Color("fffbed"))
+		k.box(o+Vector3(0,1.175,.311),Vector3(3.35,.022,.039),COPPER)
+		for x:float in [-1.32,-.813,.813,1.32]:
+			var peg:=o+Vector3(x,1.165,.31)
+			# Split loops stay clear of the doorway and standing headroom.
+			for grip:float in [-1.,1.]:
+				var corner:=peg+X*.055*grip-Y*.098
+				k.quad(peg,peg+X*.019*grip,corner+X*.022*grip,corner,Color("864123"))
+			k.patch(peg-Y*.098,X*.076,Y*.011,GOLD)
+		for side:float in [-1.,1.]:
+			# The sliding leaves are assembled separately in the shared train frame.
+			var sidewall:=o+Vector3(1.144*side,.33,.57)
+			k.box(sidewall,Vector3(1.107,.44,.073),paint)
+			k.patch(sidewall+Vector3(0,.006,.038),X*.552,Y*.023,GOLD)
+			k.patch(sidewall+Vector3(0,.199,.038),X*.552,Y*.01,PAPER)
+			k.patch(sidewall+Vector3(0,-.174,.038),X*.552,Y*.008,COPPER)
+			# A brass diamond identifies the line even as the carriage turns away.
+			var seal:=sidewall+Vector3(.238*side,.006,.04)
+			for r:float in [1.,.71,.36]:
+				k.patch(seal-Z*r*.001,(X*.117+Y*.067)*r,(X*.117-Y*.067)*r,PAPER if r==1. else NIGHT if r>.5 else ICE)
+			k.box(o+Vector3(side*1.06,-.011,0),Vector3(.734,.118,1.10),SLATE)
+			_tram_post(k,o+Vector3(.622*side,.677,.536),Vector3(.062,1.134,.142),NIGHT)
+			k.patch(o+Vector3(.622*side,.677,.609),X*.016,Y*.56,GOLD)
+			# Tall observation panes share the solid corner frames.
+			for wall:float in [.573,-1.145]:
+				_tram_post(k,o+Vector3(1.662*side,.867,wall),Vector3(.086,.719,.066),lining)
+			_tram_post(k,o+Vector3(.546*side,.882,-1.145),Vector3(.044,.655,.062),COPPER)
+			# The driver ends face along the track. Low waist panels leave
+			# standing passengers a sightline both ways down the viaduct.
+			var end:=o+Vector3(side*1.679,.33,-.286)
+			k.box(end,Vector3(.062,.44,1.708),paint)
+			k.patch(end+X*side*.033,Z*.848,Y*.024,GOLD)
+			for lamp:float in [-1.,1.]:
+				var light:=end+Vector3(side*.032,.106,lamp*.626)
+				k.patch(light,Z*.114,Y*.059,NIGHT)
+				k.patch(light+X*.003*side,Z*.086,Y*.037,ICE if side>0 else ROSE)
+			# Birch headliner with a tapered steel roof return.
+			var eave:=o+Vector3(0,1.184,-.286+side*.894)
+			var lip:=eave+Y*.099-Z*side*.094
+			k.quad(eave-X*1.711,eave+X*1.711,lip+X*1.711,lip-X*1.711,lining)
+			k.patch(eave-Z*.028*side+Y*.031,X*1.696,(Y-Z*.95*side)*.009,PAPER)
+			k.box(o+Vector3(side*1.674,1.188,-.286),Vector3(.074,.069,1.723),SLATE)
+			# Ribs on the rooftop cooler catch the station lights.
+			for i in 3:k.panel(o.x+side*(.78+i*.145),-.286,.057,.66,1.322,NIGHT)
+		if car==0:
+			k.patch(o+Vector3(0,.114,.547),X*.583,Z*.05,GOLD)
+			for i in 6:
+				k.panel(o.x+(i-2.5)*.175,.545,.088,.086,.116,NIGHT)
+		else:
+			# The second coach is a through-service, with a fixed observation bay.
+			k.box(o+Vector3(0,.33,.57),Vector3(1.18,.44,.073),paint)
+			k.patch(o+Vector3(0,.336,.608),X*.59,Y*.023,GOLD)
+			k.patch(o+Vector3(0,.529,.608),X*.59,Y*.01,PAPER)
+	# Coupler and accordion joint sit below the side windows.
+	k.box(Vector3(0,.36,-.287),Vector3(.234,.70,1.27),NIGHT)
+
+# Both ends of a post meet solid furniture or a roof. Leave the two
+# embedded caps out of the batch to pay for the hardware on the coach.
+func _tram_post(k:Kit, at:Vector3, span:Vector3, tint:Color)->void:
+	var y:=Y*span.y*.5
+	for axis:int in [0,2]:
+		var across:=Z*span.z*.5 if axis==0 else X*span.x*.5
+		var half:=X*span.x*.5 if axis==0 else Z*span.z*.5
+		for side:float in [-1.,1.]:
+			var mid:=at+half*side
+			var edge:=across*(side if axis==0 else -side)
+			k.quad(mid-y-edge,mid+y-edge,mid+y+edge,mid-y+edge,tint)
 
 func _vehicle(k: Kit,style: int) -> void:
 	var paint := Color("e69751") if style else Color("349eac")

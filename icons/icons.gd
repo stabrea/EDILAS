@@ -5,6 +5,7 @@ extends RefCounted
 const Index = preload("res://icons/regions.gd")
 const SHEET := "res://icons/atlas.png"
 const ALIASES := {
+	"mortar": "stone", "fired_brick": "wall",
 	"armor": "chain_mail", "strength": "sword", "mana": "essence",
 	"crafting": "craft", "cooking": "stew", "farming": "garden_fork",
 	"fishing": "fish", "exploration": "map", "foraging": "herb",

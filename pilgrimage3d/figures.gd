@@ -4,6 +4,9 @@ extends Node3D
 const Citizens = preload("res://pilgrimage3d/figure_citizen.gd")
 const Monsters = preload("res://pilgrimage3d/figure_monsters.gd")
 const Jobs = preload("res://pilgrimage3d/job_actions.gd")
+const Stride = preload("res://pilgrimage3d/resident_stride.gd")
+const Steps = preload("res://pilgrimage3d/resident_steps.gd")
+var steps: Steps
 const CACHE_LIMIT := 48
 const GRIP := Vector3(0,-0.286,0.027)
 const SPOON_POINT := Vector3(0,-0.17,0.186)
@@ -20,19 +23,27 @@ var _origin := Vector3.ZERO
 var _joints: Dictionary[String,MeshInstance3D] = {}
 var _offset := 0.0
 var _armed := false
+var face_target := Vector3.INF
+var face_still := false
 var work: Jobs
+var walk_weight := 0.0
+var _cycle := 0.0
 
-func configure(id: String, enemy: bool, species: String = "") -> void:
-	var key := (id+":"+species if enemy else id)
+func configure(id: String, enemy: bool, species: String = "", mobile := false) -> void:
+	var key := (id+":"+species if enemy else id+":walking" if mobile else id)
 	if _key == key and is_instance_valid(_body):
 		return
 	if is_instance_valid(_body):
+		if _joints.has("foot_l"):
+			_joints.leg_l.free()
+			_joints.leg_r.free()
 		_body.free()
 	if is_instance_valid(work):
 		work.free()
 		work = null
 	_joints.clear()
 	_key = key
+	steps = null
 	_enemy = enemy
 	_patron = not enemy and id.begins_with("patron")
 	_armed = id in ["marcus","grimm","steel","wanderer"]
@@ -44,7 +55,7 @@ func configure(id: String, enemy: bool, species: String = "") -> void:
 	if not _cache.has(_key):
 		if _cache.size() >= CACHE_LIMIT:
 			_cache.erase(_cache.keys()[0])
-		_cache[_key] = Monsters.build(id,species) if enemy else Citizens.build(id)
+		_cache[_key] = Monsters.build(id,species) if enemy else Citizens.build(id,mobile)
 	var kit: Dictionary = _cache[_key]
 	_offset = float(absi(key.hash())%173)*0.169
 	_origin = kit.body[0]
@@ -53,7 +64,12 @@ func configure(id: String, enemy: bool, species: String = "") -> void:
 		if label == "body":
 			continue
 		var joint: Node3D = _body
-		if label.begins_with("wrist"):
+		# Work can bend the spine independently of the planted legs.
+		if label.begins_with("leg") and kit.has("foot_l"):
+			joint = self
+		elif label.begins_with("foot") and kit.has("foot_l"):
+			joint = _joints["shin"+label.right(2)]
+		elif label.begins_with("wrist"):
 			joint = _joints["arm"+label.right(2)]
 		elif label.begins_with("shin"):
 			joint = _joints["leg"+label.right(2)]
@@ -71,7 +87,7 @@ func _joint(parent: Node3D, label: String, spec: Array) -> MeshInstance3D:
 	_joints[label] = node
 	return node
 
-func pose(time: float, speed: float, action: String, phase: float) -> void:
+func pose(time: float, speed: float, action: String, phase: float, travel := -1.0) -> void:
 	if not is_instance_valid(_body):
 		return
 	var t := time+_offset
@@ -86,39 +102,57 @@ func pose(time: float, speed: float, action: String, phase: float) -> void:
 		windup = 1.0-snap
 	if action == "guard":
 		windup = 0.65
+	var seated := _joints.has("spoon") and (action in ["eat","drink","sit","settle"] or (_patron and action=="idle"))
 	if _enemy:
-		_monster(t,stride,windup,strike,recoil,action=="guard")
-	elif _joints.has("spoon") and action=="settle":
+		_monster(t,stride,windup,strike,recoil,action=="guard",travel)
+	elif seated and action=="settle":
 		_settle(t,u)
-	elif _joints.has("spoon") and (action in ["eat","drink","sit"] or (_patron and action=="idle")):
+	elif seated:
 		_dine(t,action,u)
 	else:
-		_person(t,stride,windup,strike,recoil,action=="guard")
-	if action == "death":
+		_person(t,stride,windup,strike,recoil,action=="guard",travel)
+	if not _enemy:
+		Citizens.Anatomy.Motion.pose(_head,t,action,u,face_still,face_target)
+	if seated and _joints.has("foot_l"):
+		walk_weight = 0.
+		Stride.sit(_joints,_body.position,smoothstep(0.,1.,u) if action=="settle" else 1.)
+	if action == "death" and _enemy:
 		var collapse := smoothstep(0.0,0.8,u)
 		_body.position.y *= 1.0-0.77*collapse
 		_body.rotation.z = collapse*1.32
 		_body.scale *= 1.0-0.91*smoothstep(0.65,1.0,u)
 
-func _person(t: float, speed: float, draw: float, slash: float, hurt: float, defend: bool) -> void:
+func _person(t: float, speed: float, draw: float, slash: float, hurt: float, defend: bool, travel: float) -> void:
 	if _joints.has("spoon"):
 		_joints.spoon.visible = false
 		_joints.cup.visible = false
-	var clock := t*8.4
+	var mobile := _joints.has("foot_l")
+	var cycle := travel/Stride.CYCLE if travel>=0. else t
+	var clock := TAU*(cycle+.235) if mobile else t*8.4
 	var rhythm := sin(clock)*speed
 	var bob := 0.009*sin(t*2.26) - 0.038*speed*absf(sin(clock))
 	var brace := 1.0 if defend else 0.0
 	_body.scale = Vector3.ONE
 	_body.position = _origin+Vector3(0,bob-draw*0.057,0.13*slash-0.075*hurt)
 	_body.rotation = Vector3(0.067*speed+0.11*draw+0.18*slash-0.21*hurt,0.105*rhythm+0.46*draw-0.52*slash,-hurt*0.1)
+	if mobile:
+		var shift := sin(TAU*(cycle-.04))
+		var transfer := .5+.5*cos(2.*TAU*(cycle-.048))
+		_body.position.x = lerpf(.012*sin(.88*t),.028*shift,speed)
+		_body.position.y = _origin.y+lerpf(.003*sin(t*2.26),-.012-.043*transfer,speed)-draw*.057
+		_body.rotation.z += lerpf(.012*sin(.88*t),.035*shift,speed)
+		walk_weight = speed
+		_cycle = cycle
+		plant_feet()
 	_head.rotation = Vector3(-0.08+0.03*sin(t*2.1)-hurt*0.2,0.14*sin(t*1.37)-0.17*draw,0.04*sin(t*1.0))
 	for side: float in [-1.0,1.0]:
 		var suffix := "_l" if side<0 else "_r"
-		var lift := maxf(0.0,cos(clock)*side)*speed
-		var knee := 0.042+lift*0.57+draw*0.28
-		var upper := -rhythm*side*0.41-knee*0.55-0.067*speed-draw*0.27
-		_joints["leg"+suffix].rotation = Vector3(upper,side*0.057,side*0.018)
-		_joints["shin"+suffix].rotation.x = knee
+		if not mobile:
+			var lift := maxf(0.0,cos(clock)*side)*speed
+			var knee := 0.042+lift*0.57+draw*0.28
+			var upper := -rhythm*side*0.41-knee*0.55-0.067*speed-draw*0.27
+			_joints["leg"+suffix].rotation = Vector3(upper,side*0.057,side*0.018)
+			_joints["shin"+suffix].rotation.x = knee
 		var arm := rhythm*side*0.36+0.041+0.03*sin(2.3*t)
 		var elbow := -0.36 if _armed else -0.21
 		var splay := 0.114
@@ -133,8 +167,17 @@ func _person(t: float, speed: float, draw: float, slash: float, hurt: float, def
 		_joints["arm"+suffix].rotation = Vector3(arm-0.78*hurt,side*0.09,side*(splay+0.32*hurt))
 		_joints["wrist"+suffix].rotation = Vector3(elbow,0,0)
 
-func _monster(t: float, speed: float, draw: float, slash: float, hurt: float, defend: bool) -> void:
-	var furry := _kind in ["wolf","bear","rabbit","deer","wyrm","crawler"]
+func plant_feet() -> void:
+	if steps:
+		steps.plant(self,_body,_joints,walk_weight)
+	else:
+		Stride.plant(_joints,_body.position,_cycle,walk_weight)
+
+func _monster(t: float, speed: float, draw: float, slash: float, hurt: float, defend: bool, travel: float) -> void:
+	if _joints.has("jaw"):
+		Monsters.Mammal.pose(_kind,_body,_head,_tail,_joints,t,speed,draw,slash,hurt,travel)
+		return
+	var furry := _kind in ["wyrm","crawler"]
 	var wing := _kind in ["imp","sprite","siren","spore","clock","bird"]
 	var airborne := wing or _kind in ["jelly","wraith"]
 	var gelatin := _kind in ["slime","toad","jelly"]
@@ -179,7 +222,7 @@ func _settle(t: float, phase: float) -> void:
 	for side: float in [-1.,1.]:
 		var suffix := "_l" if side<0 else "_r"
 		_joints["leg"+suffix].rotation = Vector3(-1.67*lower,0,0)
-		_joints["shin"+suffix].rotation.x = 1.63*lower
+		_joints["shin"+suffix].rotation = Vector3(1.63*lower,0,0)
 		_joints["arm"+suffix].rotation = Vector3(-0.52*lower,side*0.17,side*0.12)
 		_joints["wrist"+suffix].rotation = Vector3(-0.21-1.38*lower,0,0)
 	if phase>=1.0: _dine(t,"sit",0)

@@ -37,6 +37,19 @@ func _run() -> void:
 		app.touch.layout_for(Rect2(Vector2.ZERO,app.touch.size),spec[2])
 		app.touch.set_active(true)
 		app.field.refresh(app.s,{},"",Vector2i.ZERO,false,false)
+		if app.touch.button_rect("draw").has_area():
+			await snap(spec[0] + "-explore")
+			var draw:=InputEventScreenTouch.new()
+			draw.position=app.touch.button_rect("draw").get_center()
+			draw.index=43
+			for drawing in [true,false]:
+				draw.pressed=drawing
+				app.touch._input(draw)
+				Input.flush_buffered_events()
+		if not app.touch.button_rect("attack").has_area():
+			failures+=1
+			printerr("FAIL Strike hidden on ",spec[0])
+			continue
 		var target: Vector2 = app.touch.button_rect("attack").get_center()
 		var world_pos: Vector2 = app.field.unproject(target)
 		app.s.battle.mobs.clear()
@@ -56,6 +69,15 @@ func _run() -> void:
 		await snap(spec[0] + "-held")
 		down.pressed = false
 		app.touch._input(down)
+		for id in ["page","sheathe"]:
+			var menu:=InputEventScreenTouch.new()
+			menu.position=app.touch.button_rect(id).get_center()
+			menu.index=45
+			for pressed in [true,false]:
+				menu.pressed=pressed
+				app.touch._input(menu)
+				Input.flush_buffered_events()
+			if id=="page":await snap(spec[0] + "-skills")
 	app.music.mix(0,0,0,0)
 	app.queue_free()
 	await process_frame

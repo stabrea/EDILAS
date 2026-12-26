@@ -55,14 +55,14 @@ static func visible(s: State, origin: Vector2, target: Vector2) -> bool:
 			return false
 	return true
 
-static func nearest(s: State, origin: Vector2, radius: float, ignore: Array = []) -> Dictionary:
+static func nearest(s: State, origin: Vector2, radius: float, ignore: Array = [], eligible: Callable = Callable()) -> Dictionary:
 	var best: Dictionary = {}
 	var best_distance := radius
 	for mob: Dictionary in s.battle.mobs:
 		if mob.hp <= 0.0 or mob.id in ignore:
 			continue
 		var dist := origin.distance_to(mob.p)
-		if dist <= best_distance and visible(s, origin, mob.p):
+		if dist <= best_distance and (eligible.is_null() or eligible.call(s,mob)) and visible(s, origin, mob.p):
 			best = mob
 			best_distance = dist
 	return best

@@ -9,7 +9,7 @@ const SKY:=Color("#e4efff")
 const MOON:=Color("#95afed")
 
 static func apply(s:State,env:Environment,sun:DirectionalLight3D,rim:DirectionalLight3D,still:bool)->void:
-	var outdoor:=s.mode=="field" or (s.mode=="room" and s.place in EXTERIORS)
+	var outdoor:bool=s.mode=="field" or (s.mode=="room" and (s.place in EXTERIORS or (s.place=="home" and s.flags.get("southbank",false))))
 	var cave:=s.mode in ["dungeon","shadow_field"]
 	var sky:float=(s.minute+s.clock-360.0)/720.0*PI
 	var altitude:=sin(sky)
@@ -35,7 +35,9 @@ static func apply(s:State,env:Environment,sun:DirectionalLight3D,rim:Directional
 	rim.light_energy=(0.29 if cave else 0.235 if outdoor else 0.18)*soft
 	rim.light_color=(Color("#85e7f5") if cave else Color("#93bafb").lerp(dusk,day*low))
 	# Distance haze leaves the near floor, combat plane and menus untouched.
-	env.fog_enabled=not still and (outdoor or cave)
+	# A farmhouse shares the street sun. Its short sightlines never need
+	# the depth fog pass intended for long stretches of landscape.
+	env.fog_enabled=not still and (outdoor or cave) and s.place!="home"
 	if not env.fog_enabled:return
 	env.fog_mode=Environment.FOG_MODE_DEPTH
 	env.fog_depth_begin=32.35

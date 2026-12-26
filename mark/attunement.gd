@@ -66,7 +66,7 @@ static func _whisper(s: State) -> bool:
 	return s.flags.get("beyond",{}).get("shadow_world",{}).get("studied",false) and _near(s,"eldric")
 
 static func _near(s: State, teacher: String) -> bool:
-	return s.mode=="field" and s.region==0 and (s.near(teacher) or s.companion==teacher)
+	return s.mode=="field" and s.region==0 and (s.near(teacher) or s.companion==teacher or preload("res://community/party.gd").second_id(s)==teacher)
 
 static func _echo_ready(s: State) -> bool:
 	return int(s.battle.get("kills",0)) > int(s.mark.field_art.tithe)
@@ -75,16 +75,21 @@ static func status(s: State) -> String:
 	var id := equipped(s)
 	if id.is_empty():
 		return "Visit Elena or Eldric in Haven"
-	var charge := "Ready"
-	if _muted(s):
-		charge = "Silent"
-	elif s.battle.get("imprint_cd",0)>0:
-		charge = "%ds" % ceili(s.battle.imprint_cd)
-	elif id=="echo" and not _echo_ready(s):
-		charge = "Defeat a foe first"
-	elif s.stamina < SCHOOLS[id].cost:
-		charge = "Need %d stamina" % SCHOOLS[id].cost
-	return "%s  ·  %s" % [SCHOOLS[id].spell,charge]
+	var charge := _blocked_reason(s,id)
+	if charge.is_empty() and id in ["vector","echo"] and _targets(s,3. if id=="vector" else 5.,1).is_empty():
+		charge = "No foe in reach"
+	return "%s  ·  %s" % [SCHOOLS[id].spell,"Ready" if charge.is_empty() else charge]
+
+static func _blocked_reason(s:State,id:String)->String:
+	if s.mode not in ["field","dungeon","shadow_field"] or s.hp<=0:return "Field only"
+	if Swimming.active(s):return "Return to shore"
+	if _muted(s):return "Silenced"
+	if s.battle.get("imprint_cd",0)>0:return "%ds to recharge"%ceili(s.battle.imprint_cd)
+	if s.stamina<SCHOOLS[id].cost:return "Need %d stamina"%SCHOOLS[id].cost
+	if id=="healer" and s.hp>=s.max_hp:return "Already at full health"
+	if id=="warden" and s.battle.shield>0:return "Ward still holds"
+	if id=="echo" and not _echo_ready(s):return "Defeat a foe first"
+	return ""
 
 static func _tuition(casts: Dictionary) -> int:
 	return 0 if casts.is_empty() else 12
@@ -187,10 +192,13 @@ static func _tip(s: State, text: String) -> bool:
 		s.battle.hint = 1.3
 	return true
 
+static func can_target(s:State,mob:Dictionary)->bool:
+	return Ward.can_target(s,mob)
+
 static func _targets(s: State, radius: float, limit: int) -> Array[Dictionary]:
 	var nearby: Array[Dictionary] = []
 	for mob: Dictionary in s.battle.mobs:
-		if mob.hp<=0 or mob.get("fleeing",false) or Ward.protected_at(s,mob.p) or Ward.protected_at(s,s.pos):
+		if not can_target(s,mob):
 			continue
 		if s.pos.distance_squared_to(mob.p)<=radius*radius and Space.visible(s,s.pos,mob.p):
 			nearby.append(mob)
@@ -218,29 +226,20 @@ static func invoke(s: State) -> bool:
 	if id.is_empty():
 		return false
 	var b := s.battle
-	if s.mode not in ["field","dungeon","shadow_field"] or s.hp<=0 or Swimming.active(s):
-		return true
-	if _muted(s):
-		return _tip(s,"Silenced")
-	if b.imprint_cd>0:
-		return _tip(s,"%ds to recharge"%ceili(b.imprint_cd))
+	var reason:=_blocked_reason(s,id)
+	if not reason.is_empty():
+		return _tip(s,reason)
 	var info: Dictionary = SCHOOLS[id]
-	if s.stamina<info.cost:
-		return _tip(s,"Need %d stamina"%info.cost)
 	var practice: Dictionary = s.mark.field_art.casts
 	var rank := _rank(practice[id])
 	var label: String = info.spell
 	var end := s.pos
 	match id:
 		"healer":
-			if s.hp>=s.max_hp:
-				return _tip(s,"Already at full health")
 			var restored := minf(s.max_hp-s.hp,12+6*rank+_potency(s))
 			s.hp += restored
 			label = "+%d HP"%ceili(restored)
 		"warden":
-			if b.shield>0:
-				return _tip(s,"Ward still holds")
 			b.shield = 1
 			for mob: Dictionary in _targets(s,1.5,3):
 				mob.hp -= 6+4*rank+_potency(s)
@@ -253,8 +252,6 @@ static func invoke(s: State) -> bool:
 			for mob: Dictionary in targets:
 				_push(s,mob,0.9+rank*0.4)
 		"echo":
-			if not _echo_ready(s):
-				return _tip(s,"Defeat a foe first")
 			var targets := _targets(s,5.0,1)
 			if targets.is_empty():
 				return _tip(s,"No foe in reach")

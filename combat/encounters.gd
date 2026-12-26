@@ -194,10 +194,17 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 	var b := s.battle
 	var p: Vector2 = mob.p
 	var target: Vector2 = mob.target
-	if Ward.protected_at(s,s.pos) or Ward.protected_at(s,p) or mob.get("fleeing",false):
+	if not Ward.can_target(s,mob):
 		Ward.cancel(mob)
 		return
-	var warded := s.mode == "field" and (Ward.inside(p) or Ward.inside(s.pos))
+	# A rooted charger cannot traverse its windup lane. A stationary
+	# ranged foe may still fire its already locked shot.
+	if mob.line and mob.root > 0.0:
+		mob.line = false
+		mob.zones.clear()
+		mob.radius = 0.0
+		return
+	var warded := s.mode == "field" and (Ward.warded(s,p) or Ward.warded(s,s.pos))
 	var loc := Geometry2D.get_closest_point_to_segment(s.pos,p,target) if mob.line else target
 	var contact: bool = loc.distance_to(s.pos) <= mob.radius
 	for zone: Array in mob.get("zones",[]):
@@ -205,16 +212,16 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 			contact = true
 		FX.add(s,"burst",zone[0],zone[0],FX.WOUND,0.25,"",zone[1])
 	contact = contact and Space.visible(s,p,s.pos)
-	if mob.line and mob.root <= 0:
+	if mob.line:
 		var stop := Space.move_safe(s,p,target - p)
 		if not Ward.protected_at(s,stop):
 			mob.p = stop
 	else:
-		FX.add(s,"bolt", p, target, FX.WOUND, 0.14)
+		FX.add(s,"bolt", p, target, FX.WOUND, 0.14, "hostile")
 	FX.add(s,"burst",target,p,FX.WOUND,0.21,"",mob.radius)
 	if mob.role == "support":
 		for ally: Dictionary in b.mobs:
-			if ally.id != mob.id and p.distance_squared_to(ally.p) <= 16 and ally.hp > 0:
+			if ally.id != mob.id and p.distance_squared_to(ally.p) <= 16 and ally.hp > 0 and Space.visible(s,p,ally.p):
 				ally.hp = minf(ally.max_hp, ally.hp + 0.12 * ally.max_hp)
 				FX.add(s,"bolt",p,ally.p,FX.ROOT,0.32)
 	if not contact or b.immune > 0 or s.hp <= 0:
@@ -245,7 +252,8 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 	if b.by_kind.has(Catalog.TITANS[mob.region]):
 		resistance += 0.16
 	var hit := maxf(1.0, (power - s.mod("armor")) * clampf(1.0 - resistance,0.2,2.0))
-	if b.guard and s.stamina >= 3.0:
+	var blocked: bool = b.guard and s.stamina >= 3.0
+	if blocked:
 		s.stamina -= 3.0
 		hit *= 0.18
 		s.sound("block")
@@ -254,17 +262,18 @@ static func _resolve(s: State, mob: Dictionary) -> void:
 			b.slow = 2.0
 		if not warded and mob.elite == "Burning":
 			s.stamina = maxf(0,s.stamina - 12.0)
-		if not warded and (mob.elite == "Vampiric" or mob.role == "drain"):
-			mob.hp = minf(mob.max_hp, mob.hp + hit * 0.5)
 		s.sound("hurt")
 		b.hurt = 0.20
+		FX.injury(s,p)
 		if not b.heavy and b.windup > 0:
 			b.windup = 0.0
 			b.swing = 0.0
 		if s.companion == "elena" and b.tend <= 0:
 			b.tend = 8.0
 			b.heal_pending = true
-	hit = maxf(1.0,roundf(hit))
+	hit = minf(s.hp,maxf(1.0,roundf(hit)))
+	if not blocked and not warded and (mob.elite == "Vampiric" or mob.role == "drain"):
+		mob.hp = minf(mob.max_hp, mob.hp + hit * 0.5)
 	s.hp = maxf(0.0,s.hp - hit)
 	b.immune = 0.6
 	FX.text(s,s.pos,"−%d" % int(hit),FX.WOUND)
@@ -274,6 +283,8 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 	mob.moving = false
 	for key: String in ["cd","hurt","stun","root","chill","expose"]:
 		mob[key] = maxf(0.0,mob[key] - dt)
+	if mob.hp > 0 and Ward.retreat(s,mob,dt):
+		return
 	Arsenal.tick(s,mob,dt)
 	if mob.poison > 0:
 		mob.poison = maxf(0.0,mob.poison - dt)
@@ -282,8 +293,6 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 			mob.hp -= ceilf(mob.max_hp * 0.042)
 			mob.venom_tick += 1.0
 			FX.add(s,"spark",mob.p,mob.p,FX.ROOT,0.17)
-	if mob.hp > 0 and Ward.retreat(s,mob,dt):
-		return
 	if mob.stun > 0 or mob.hp <= 0:
 		mob.tell = 0.0
 		return
@@ -352,8 +361,12 @@ static func _think(s: State, mob: Dictionary, dt: float, available: bool, fury: 
 		if mob.get("warded",false):
 			mob.tell_total += 0.4
 		mob.tell = mob.tell_total
-		var dx := p.x-s.pos.x - (p.y-s.pos.y if s.mode in ["field", "shadow_field"] else 0.0)
-		s.sound("warning:L" if dx < 0 else "warning:R")
+		# Use the same world-space right vector as movement. Front and rear
+		# have no lateral bearing. A small dead band prevents pan flicker.
+		var grid := Vector2(1,-1).normalized() if s.mode in ["field","shadow_field"] else Vector2.RIGHT
+		var right: Vector2 = s.get_meta(&"listener_right",grid)
+		var lateral := s.pos.direction_to(p).dot(right)
+		s.sound("warning" if absf(lateral)<0.09 else "warning:L" if lateral<0 else "warning:R")
 		return
 	if role == "shy" and mob.age < 1.3:
 		direction *= -1
@@ -369,12 +382,14 @@ static func tick(s: State, dt: float) -> void:
 	var b := s.battle
 	var attackers := 0
 	for mob: Dictionary in b.mobs:
-		if mob.active:
+		if mob.hp > 0 and mob.active:
 			attackers += 1
 	var fury := clampf(1.0 + s.mod("fury"),0.35,2.5)
 	for mob: Dictionary in b.mobs:
+		if mob.hp <= 0:continue
 		var active: bool = mob.active
 		_think(s,mob,dt,attackers < 3,fury)
-		attackers += int(mob.active) - int(active)
+		attackers += int(mob.hp > 0 and mob.active) - int(active)
 	reap(s)
-	b.aggro = attackers > 0 and not b.mobs.is_empty()
+	# A defeat may remove the last attacker or revive a Phoenix.
+	b.aggro = b.mobs.any(func(mob:Dictionary)->bool:return mob.active)

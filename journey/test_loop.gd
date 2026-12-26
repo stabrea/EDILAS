@@ -82,8 +82,9 @@ func _loop() -> void:
 	var eat: String = game.craft.panel(game.s,"eat:" + meal).rows[0].id
 	game.craft.act(game.s,eat)
 	_check(game.s.craft.buffs.has("Heart"), "Food buff")
-	if not _walk(Vector2.ZERO) or not _walk(Vector2(0,-3)):
-		return
+	# Take the lane outside the garden, around the apron to the new front door.
+	for point:Vector2 in [Vector2(0,5),Vector2(-7,5),Vector2(-7,14),Vector2(-7,22),Vector2(3,22)]:
+		if not _walk(point):return
 	_use("tavern")
 	if not _check(game.s.mode == "room" and game.s.place == "tavern", "Through the tavern door"):
 		return

@@ -39,6 +39,7 @@ var _target: Dictionary
 var _destination: Dictionary = {}
 var _guidance := true
 var _label_scale := 1.0
+var touch_markers:=false
 var _waypoint := preload("res://view/waypoint.gd").new()
 var _build: String
 var _cursor: Vector2i
@@ -49,6 +50,7 @@ var _hero: Vector2
 var angling := preload("res://view/angling.gd").new()
 var interaction_center := Vector2.ZERO
 var dungeon_zoom := 3.0
+var orbit := preload("res://view/orbit.gd").new()
 var valve_board := false
 var kitchen_route := ""
 var bedside := false
@@ -229,6 +231,11 @@ func unproject(screen: Vector2) -> Vector2:
 		return _scene.unproject(screen)
 	return _grid.unproject(screen)
 
+func aim_at(origin: Vector2, screen: Vector2) -> Vector2:
+	if use_3d and is_instance_valid(_scene):
+		return _scene.aim_at(origin, screen)
+	return direction(screen - project(origin))
+
 func direction(screen_vec: Vector2) -> Vector2:
 	if use_3d and is_instance_valid(_scene):
 		return _scene.direction(screen_vec)
@@ -242,7 +249,10 @@ func _marker_layout() -> Dictionary:
 	if not _guidance or not _build.is_empty() or not _s or _s.mode == "arena":
 		return {}
 	var selected := interaction_point(_target) if _selection_visible() else Vector2.INF
-	if not _destination.has("p"):
+	# At a counter the selected person needs the space above the player.
+	# Retain the actual destination on the compass and relief map.
+	var nearby_turn:bool=use_3d and _destination.get("id")=="passage" and selected.is_finite()
+	if nearby_turn or not _destination.has("p"):
 		return {"selected":selected} if selected.is_finite() else {}
 	var foot := interaction_point(_destination)
 	var well: bool = _destination.id == "well"
@@ -257,7 +267,11 @@ func _draw_markers() -> void:
 	if marks.is_empty():
 		return
 	draw_set_transform(Vector2.ZERO,0,Vector2.ONE/scale)
-	_waypoint.paint(self,marks)
+	if touch_markers and use_3d:
+		if preload("res://world/mine_walk.gd").first(_s) and _s.pos.y>11.5:marks.erase("rect")
+		_waypoint.paint_touch(self,marks,project(_s.pos),_s.battle.get("aggro",false),marker_exclusions)
+	else:
+		_waypoint.paint(self,marks)
 	draw_set_transform(Vector2.ZERO,0,Vector2.ONE)
 
 func _draw() -> void:
@@ -326,7 +340,10 @@ func _collect() -> void:
 				continue
 			var npc := _motion.stride(_grid, site.id, p, true)
 			var projected := _grid.to_canvas(npc.pos)
-			_visible_rows.append(Entry.new(Entry.Kind.NPC, projected, p, site.art, site.region, npc))
+			var sprite: String=site.art
+			if site.id.begins_with("vendor_"):
+				sprite=["lily","harold","marcus","martha","silas","garrett","elena","marcus","rosalind","thomas"][int(site.id.get_slice("_",1))]
+			_visible_rows.append(Entry.new(Entry.Kind.NPC, projected, p, sprite, site.region, npc))
 			if _target.get("id", "") == site.id:
 				_occlude.append(projected)
 		else:

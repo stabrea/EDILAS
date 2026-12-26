@@ -12,11 +12,20 @@ var shadow: ShadowField
 var shadow_active := false
 var interior: Rooms
 var _index: Dictionary = {}
+var _owner: WeakRef
 
 func configure(s: State) -> void:
+	_owner = weakref(s)
 	var layout: int = s.flags.get("world_generation",1)
-	if atlas == null or atlas.seed_value != s.seed_value or atlas.generation != layout:
+	var market:bool=s.flags.get("northgate",false)==true and layout>=Terrain.DISTRICTS
+	var life:bool = market and s.flags.get("northgate_life",false)==true
+	var south:bool=market and s.flags.get("southbank",false)==true
+	if atlas == null or atlas.seed_value != s.seed_value or atlas.generation != layout or atlas.northgate!=market or atlas.northgate_life!=life or atlas.southbank!=south:
 		atlas = Terrain.new(s.seed_value,layout>=2,layout>=Terrain.SEEDED_SITES,layout>=Terrain.WILDS,layout>=Terrain.DISTRICTS)
+		if market:atlas.add_northgate(life)
+		if south:
+			atlas.southbank=true
+			preload("res://world/southbank.gd").lay_out(atlas)
 	shadow_active = s.mode == "shadow_field"
 	if shadow == null or shadow.seed_value != s.seed_value:
 		shadow = ShadowField.new(s.seed_value)
@@ -31,13 +40,26 @@ func configure(s: State) -> void:
 		_index[anchor.id] = anchor
 
 func schedule(s: State) -> void:
-	atlas.schedule(s.minute)
+	atlas.schedule(s.minute,s)
 
 func sites() -> Array[Dictionary]:
 	return shadow.anchors if shadow_active else atlas.anchors
 
 func lookup(id: String) -> Dictionary:
-	return _index.get(id, {})
+	if not id.begins_with("wild:"):
+		return _index.get(id, {})
+	# Survey-only sites must never become interactables or warp anchors.
+	if interior or shadow_active or not atlas or not atlas.frontier or not _owner:return {}
+	var s: State = _owner.get_ref()
+	if not s or s.mode!="field" or not s.visited.get(id,false):return {}
+	var site := atlas.frontier.landmark(id)
+	if site.is_empty():return {}
+	var region := atlas.region_at(site.p)
+	if region>s.unlocked:return {}
+	# A later town layout may have paved over a formerly wild district.
+	if absi(site.p.x)<250 and absi(site.p.y)<40 and atlas.tile(site.p).get("landmark_id")!=id:return {}
+	site.merge({"id":id,"kind":"landmark","region":region})
+	return site
 
 func spawn() -> Vector2:
 	return interior.start if interior else Vector2(0,2) if shadow_active else Vector2.ZERO

@@ -32,16 +32,16 @@ func run()->void:
 	check(press("tram","east")=="" and s.pos==start,"must reach station")
 	s.pos=Vector2(0,-2)
 	s.gold=0
-	check(press("tram","east")=="" and s.pos==Vector2(0,-2) and not s.has_meta(Transit.RIDE),"no money")
+	check(press("tram","east")=="" and s.pos==Vector2(0,-2) and not s.flags.has(Transit.RIDE),"no money")
 	s.gold=90
-	check(press("tram","east")=="close" and s.gold==88 and s.near("diner"),"paid ride to diner")
+	check(press("tram","east")=="close" and s.gold==88 and s.pos==Vector2(0,-2) and not s.near("diner"),"paid, still at departure")
 	check(press("tram","east")=="" and s.gold==88,"no double fare")
 	city.sync(s,false)
 	city.pose_rider(actor,s,false)
 	var a:=actor.position
 	var deck:MeshInstance3D=city._commute._deck
 	check(a==Vector3(0,0,-2) and deck.visible,"pilgrim boards")
-	s.elapsed+=1.25
+	for i in 75:game.step(1./60.,{"move":Vector2.RIGHT})
 	city.pose_rider(actor,s,false)
 	var b:=actor.position
 	check(b.y>.7 and absf(b.x-2)<.01 and b==deck.position,"airborne")
@@ -49,14 +49,20 @@ func run()->void:
 	var data:Dictionary={}
 	for key:String in db._types:data[key]=s.get(key)
 	var arrival:=db._hydrate(db._encode(1,1,var_to_bytes(data)),1)
-	check(arrival.pos==s.pos and arrival.gold==s.gold and not arrival.has_meta(Transit.RIDE),"reload safely at destination")
-	s.elapsed+=1.26
+	check(arrival!=null and arrival.pos==s.pos and arrival.gold==s.gold and arrival.flags.has(Transit.RIDE),"reload safely in flight")
+	if arrival:
+		game.restore(arrival)
+		s=arrival
+	for i in 76:game.step(1./60.,{})
 	city.pose_rider(actor,s,false)
-	check(not deck.visible,"landed")
-	check(press("diner","central")=="close" and s.gold==86 and s.near("tram"),"return")
+	check(not deck.visible and s.near("diner") and s.gold==88,"landed after completing paid journey")
+	check(press("diner","central")=="close" and s.gold==86 and s.near("diner"),"return trip starts on location")
 	city.pose_rider(actor,s,true)
-	check(not deck.visible and not s.has_meta(Transit.RIDE),"reduce motion")
-	check(press("tram","rail")=="close" and press("tram","west")=="close" and s.gold==85 and s.near("research_lab"),"rail discount")
+	check(deck.visible and s.flags.has(Transit.RIDE),"quiet ride preserves actual positions")
+	for i in 151:game.step(1./60.,{})
+	city.pose_rider(actor,s,true)
+	check(not deck.visible and s.near("tram") and not s.flags.has(Transit.RIDE),"quiet arrival")
+	check(press("tram","rail")=="close" and press("tram","west")=="close" and s.gold==85 and not s.near("research_lab"),"rail discount")
 	city.sync(s,false)
 	city.pose_rider(actor,s,false)
 	var surfaces:=0
@@ -68,18 +74,21 @@ func run()->void:
 			triangles+=mesh.mesh.surface_get_array_index_len(layer)/3
 	print("Ride ",surfaces," draws, ",triangles," triangles")
 	check(surfaces<=48 and triangles<=33000,"active ride budget")
-	s.pos+=Vector2(.1,0)
+	for i in 151:game.step(1./60.,{"move":Vector2.ZERO})
 	city.pose_rider(actor,s,false)
-	check(not deck.visible,"move cancels ride")
+	check(not deck.visible and s.near("research_lab"),"completed discounted ride")
 	s.pos=Vector2(4,-1)
 	s.bag.erase("apple")
 	check(press("diner","pack")=="" and Transit.supper(s)==0,"no apple")
 	check(s.trade({},{"apple":1}),"supply")
 	check(press("diner","pack")=="close" and s.count("apple")==0 and Transit.supper(s)==1,"supper tin")
 	check(press("diner","pack")=="" and press("tram","deliver")=="","no stale buttons")
-	check(press("diner","central")=="close" and press("tram","deliver")=="close","delivered")
+	check(press("diner","central")=="close" and press("tram","deliver")=="","no service from moving vehicle")
+	for i in 151:game.step(1./60.,{})
+	check(press("tram","deliver")=="close","delivered")
 	var cash:=s.gold
 	check(press("tram","deliver")=="" and press("tram","east")=="close" and s.gold==cash,"free pass")
+	for i in 151:game.step(1./60.,{})
 	game.advance(1440)
 	check(Transit.fare(s)==0 and Transit.supper(s)==2,"keeps pass")
 	var crew:=city._commute.riders

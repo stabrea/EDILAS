@@ -6,6 +6,7 @@ uniform sampler2D fleck : filter_linear_mipmap, repeat_enable;
 uniform float flow = 1.0;
 uniform float rain = 0.0;
 uniform float frost = 0.0;
+uniform bool open_mine = false;
 varying vec3 at;
 
 void vertex() {
@@ -58,11 +59,47 @@ vec4 paving(vec2 q, float pixel) {
 	return vec4(gap,seed,slope);
 }
 
+// Mirrors WetPath.basin. Integer hashing picks a depression independently
+// of the camera, while the existing grain breaks up its muddy rim.
+float basin(vec2 p, vec3 noise) {
+	vec2 cell = floor(p+0.5);
+	ivec2 c = ivec2(mod(cell, vec2(53.0)));
+	int k = (29*c.x+43*c.y+17*c.x*c.y+c.x*c.x+3*c.y*c.y)%53;
+	if (k>=16) return 0.0;
+	vec2 mid = vec2(float(k-7)*0.012,float((k*7)%13-6)*0.016);
+	vec2 offset = (p-cell-mid)*vec2(1.0,1.16);
+	float bank = length(offset)-(0.265+0.005*float(k));
+	return 1.0-smoothstep(-0.033,0.026,bank+noise.g*0.091+noise.r*0.037);
+}
+
 void fragment() {
+	// Negative tags distinguish all four walls and the soffit from
+	// landscape tile masks. Cut only the side the camera is outside.
+	// Rooms share this surface with the exterior preview. Compute the eye
+	// in the mesh's local space so a parcel translation cannot flip a wall.
+	vec3 eye = INV_VIEW_MATRIX[3].xyz - MODEL_MATRIX[3].xyz;
+	// The surface above the sloping gallery is visible from every side.
+	// Only cut a sightline through the open mouth, projected onto its
+	// inner jamb plane. Once below grade, the street is four metres up.
+	if ((open_mine || MODEL_MATRIX[3].y > 3.9) && abs(at.x-14.0)<1.5
+			&& at.z < -7.55 && at.z > -16.5) {
+		if (MODEL_MATRIX[3].y > 3.9) discard;
+		if (eye.z > -7.55) {
+			float fraction = clamp((-6.22-at.z)/(eye.z-at.z),0.,1.);
+			vec3 throat = mix(at,eye,fraction);
+			if (abs(throat.x-14.)<1.37 && throat.y<3.05) discard;
+		}
+	}
+	if (UV.y < -7.5 && eye.y > 2.71) discard;
+	if (UV.y < -.5 && UV.y > -4.5 && at.y > .3) {
+		int panel = int(-UV.y + .5);
+		vec2 outward = panel == 1 ? vec2(0,-1) : panel == 2 ? vec2(1,0) : panel == 3 ? vec2(0,1) : vec2(-1,0);
+		if (dot(eye.xz-at.xz,outward)>-.18) discard;
+	}
 	int kind = int(UV.x+0.5);
 	vec2 p = at.xz;
 	float pixel = length(fwidth(p));
-	int mask = int(UV.y+0.5);
+	int mask = max(0,int(UV.y+0.5));
 	vec3 tint = COLOR.rgb;
 	vec3 noise = texture(fleck, (p + at.y*vec2(0.31,0.79))/5.0).rgb - vec3(0.5);
 	vec3 dust = texture(fleck, p*0.087).rgb - vec3(0.5);
@@ -102,11 +139,21 @@ void fragment() {
 			// Dark wet soil, specular cobbles, shallow pools in worn hollows.
 			// Use the existing world-space grain. No screen read or reflection pass.
 			float hollow = dust.g*0.62 + noise.g*0.42 + dust.r*0.1 + stone_gap*0.09;
-			float pool = smoothstep(0.25,0.31,hollow+rain*0.13)*(kind==2 ? 0.95 : 0.63)*rain;
+			float catchment = rain>0.5 ? basin(p,noise) : 0.0;
+			float pool = max(catchment,smoothstep(0.25,0.31,hollow+rain*0.13)*(kind==2 ? 0.95 : 0.63))*rain;
+			float sod = smoothstep(0.026,0.16,hollow+noise.r*0.064+0.092*catchment);
+			float clay = rain*sod*(kind==2 ? 0.21+0.57*stone_gap : 0.67)*(1.0-pool);
+			tint = mix(tint, vec3(0.34,0.22,0.14)+noise.r*0.08+dust.g*0.09, clay);
 			tint *= 1.0-rain*(0.16+0.085*stone_gap);
 			tint = mix(tint,vec3(0.26,0.39,0.46)+noise.r*0.06,pool*0.68);
 			tint += pool*smoothstep(0.19,0.34,noise.g)*vec3(0.11,0.14,0.16);
-			rough = mix(rough,0.29,min(1.0,pool+0.35*rain));
+			// Smooth the paving shoulders below standing water. Its sky
+			// reflection grows at glancing angles as the camera lowers.
+			vec3 level_normal = mat3(VIEW_MATRIX)*vec3(0.0,1.0,0.0);
+			NORMAL = normalize(mix(NORMAL,level_normal,pool));
+			float reflected = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.0);
+			tint = mix(tint,vec3(0.59,0.72,0.79),pool*(0.12+0.63*reflected));
+			rough = mix(rough,0.23,min(1.0,pool+0.35*rain));
 			specular += pool*0.49;
 		} else if (frost > 0.0) {
 			// Snow catches on grassy verges and between cobbles. Keep routes open.

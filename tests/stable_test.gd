@@ -92,22 +92,25 @@ func run() -> void:
 	check(h.due==s.day+1 and s.count("herb")==herbs-2,"one nest")
 	Stable.day(s)
 	check(h.count==2,"not early")
-	s.day+=1
+	game.advance(1440)
 	Stable.day(s)
 	Stable.day(s)
 	check(h.count==3 and h.due==0 and action("breed")=="","one calf")
 	choose("2")
 	check(not Stable.adult(h,2) and action("ride")=="","calf too small")
+	var keep := s.count("carrot")
 	check(s.trade({},{"carrot":5}),"more feed")
 	choose("feed")
 	choose("groom")
 	for i in 5:
-		s.day+=1
+		game.advance(1440)
 		Stable.day(s)
 	check(h.growth==1,"no growth while unfed")
+	check(s.count("carrot")<=keep,"perishable feed expired during the five-day gap")
+	check(s.trade({},{"carrot":2}),"fresh feed for two more nights")
 	for i in 2:
 		choose("feed")
-		s.day+=1
+		game.advance(1440)
 		Stable.day(s)
 		Stable.day(s)
 	check(h.growth==3 and Stable.adult(h,2),"three fed nights")

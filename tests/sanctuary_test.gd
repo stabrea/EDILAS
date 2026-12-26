@@ -95,10 +95,29 @@ func _crossing() -> void:
 	check(s.hp == 98,"daylight blocks distant attacks")
 
 func _generated() -> void:
-	# A roaming deer on the northern approach. No invented spawn is needed.
+	# The original seed's northern deer now lives under a residential block.
+	# Keep the exact generated encounter and retreat test on its legacy layout.
+	# Separately verify the extended ward against a live creature in Northgate.
+	var fresh := Session.new()
+	fresh.begin(1,1927,1)
+	var market := fresh.s
+	market.day=4
+	market.minute=1100
+	market.story.arrivals[0]=true
+	market.pos=Vector2(-6,-16)
+	var beast:=_wolf(market,Vector2(-7,-16))
+	Ward.retreat(market,beast,DT)
+	check(beast.get("warded",false),"uncleared night weakens northern intruder")
+	market.minute=360
+	for tick in 420:
+		Ward.retreat(market,beast,DT)
+		if not beast.get("fleeing",false):break
+	check(Ward.outside(market,beast.p) and not beast.get("fleeing",false) and market.hp==100,"dawn clears Northgate with no phantom damage")
 	var game := Session.new()
 	game.begin(1,1927,1)
 	var s := game.s
+	s.flags.erase("northgate")
+	game.restore(s)
 	s.day = 4
 	s.minute = 1090
 	s.story.arrivals[0] = true

@@ -1,7 +1,11 @@
 extends RefCounted
 
+const Party = preload("res://community/party.gd")
+const Post = preload("res://community/porch_post.gd")
+const ForgeTrade = preload("res://community/forge_trade.gd")
 const Stock = preload("res://craft/stock.gd")
 const State = preload("res://core/state.gd")
+const Coppice = preload("res://community/coppice.gd")
 const TableTalk = preload("res://community/table_talk.gd")
 const Voices = preload("res://community/voices.gd")
 const Memories = preload("res://community/memories.gd")
@@ -77,14 +81,19 @@ static func reward(s: State, id: String, points: int) -> void:
 	if floori(v.bonds[id]/100.0) > floori(old/100.0):
 		s.sound("quest")
 
+static func can_spar(s: State) -> bool:
+	return s.mode=="field" and s.region==0 and s.hp>0 and not s.battle.get("aggro",false) \
+		and s.near("marcus") and not Party.travelling(s,"marcus") and not Voices.resting(s,"marcus")
+
 func _together(s: State, id: String) -> bool:
 	if id == "wanderer":
 		return Voices.present(s,id) and s.mode == "room" and s.place == "tavern"
-	if id == s.companion:
+	if Party.travelling(s,id):
 		return s.mode in ["field","room","dungeon"]
 	return s.near(id)
 
 func talk(s: State, id: String) -> String:
+	if id==Post.ID:return Post.greeting(s)
 	if not Voices.PEOPLE.has(id) or not _together(s,id):
 		return ""
 	if s.social.talk.get(id,0) != s.day:
@@ -92,6 +101,13 @@ func talk(s: State, id: String) -> String:
 		reward(s,id,20)
 		s.award("social",5)
 	var reaction := Voices.reaction_id(s)
+	var grove:=Coppice.read(s)
+	if Coppice.Witness.thanks(s,grove,id):
+		var old:int=s.social.bonds.get(id,0)
+		reward(s,id,5)
+		if s.social.bonds[id]>old:
+			s.notify("%s remembers you tending the roots.   ·   +%d friendship"%[Voices.PEOPLE[id][0],s.social.bonds[id]-old])
+	Coppice.Witness.inspect(s,grove,id)
 	if not s.social.has("heard"):
 		s.social.heard = {}
 		s.social.story_day = {}
@@ -101,7 +117,7 @@ func talk(s: State, id: String) -> String:
 	if Voices.priority(s,id).is_empty():
 		TableTalk.greet(s,id)
 	s.sound("talk")
-	return ("go:social:companion:" if id == s.companion else "go:social:npc:") + id
+	return ("go:social:companion:" if Party.travelling(s,id) else "go:social:npc:") + id
 
 func _local(s: State) -> bool:
 	return (s.mode == "field" and (s.near("thomas") or s.near("town0"))) or (s.mode == "room" and s.place == "tavern")
@@ -130,6 +146,8 @@ func _town(s: State) -> Dictionary:
 		rows.append(s.row("dismiss","Send " + s.companion.capitalize() + " home", "Part ways for now"))
 	if Market.city(s) >= 0:
 		rows.append(s.row("page:shop","Visit market", "%dg" % s.gold))
+	if s.flags.get("northgate",false)==true:
+		rows.append(s.row("go:street:guide","Northgate market","North of the farmhouse · 10 merchants","gold"))
 	rows.append(s.row("page:friends","People of Haven","Friendship, birthdays and work"))
 	rows.append(s.row("page:repair","Restore Haven","Contribute at the hall, Thomas or the tavern"))
 	rows.append(s.row("page:tavern","The Rusty Tankard", "Service and accounts"))
@@ -142,7 +160,8 @@ func _roster(s: State) -> Dictionary:
 		if not Voices.present(s,id):
 			continue
 		var person: Array = Voices.PEOPLE[id]
-		var info := "%d   ·   %s" % [s.social.bonds.get(id,0), "Birthday!" if date == person[2] else Voices.activity(s,id)]
+		var activity:="Traveling with you" if Party.travelling(s,id) else Voices.activity(s,id)
+		var info := "%d   ·   %s" % [s.social.bonds.get(id,0), "Birthday!" if date == person[2] else activity]
 		rows.append(s.row("page:friend:" + id, person[0], info))
 	var body := "Day %d of 28   ·   Work shifts at 6 and 18.\nEarn one heart every 100 points. Talk and give once daily." % date
 	return {"title":"Haven ledger","body":body,"rows":rows}
@@ -155,7 +174,7 @@ func _npc(s: State, id: String, card: bool) -> Dictionary:
 	var quest: Array = Voices.ERRANDS[id]
 	var body := "%d hearts   ·   %d points   ·   %s\n" % [floori(points/100.0),points,Voices.activity(s,id)]
 	var rows: Array = []
-	if id == s.companion:
+	if Party.travelling(s,id):
 		body = "%d hearts   ·   %d points   ·   Traveling with you\n" % [floori(points/100.0),points]
 	if card or not _together(s,id):
 		body += "Birthday on day %d. Loves %s.\n" % [person[2],Market.title(person[1])]
@@ -171,10 +190,16 @@ func _npc(s: State, id: String, card: bool) -> Dictionary:
 			rows.append(s.row("speak:"+id,"Speak"))
 		rows.append(s.row("back","Return"))
 	else:
-		body += "“" + Voices.line(s,id) + "”"
+		var reply:=Voices.line(s,id)
+		if Voices.priority(s,id).is_empty() and TableTalk.line(s,id).is_empty():
+			var changed:=Coppice.line(s,id)
+			if changed:reply=changed
+			if id=="garrett":
+				reply=preload("res://community/daily_lives.gd").smith_line(s,reply)
+		body += "“" + reply + "”"
 		match id:
 			"martha":
-				rows.append(s.row("page:shop","Browse wares","Seeds and provisions"))
+				rows.append(s.row("page:shop","Browse wares","Seeds, provisions and hide"))
 				if s.chapter >= 2 and int(s.story.get("care",0)) < 5:
 					rows.append(s.row("go:story:martha","A cough behind the counter"))
 			"harold":
@@ -192,10 +217,13 @@ func _npc(s: State, id: String, card: bool) -> Dictionary:
 			"lily":
 				rows.append(s.row("page:gardening","Ask about planting"))
 			"garrett":
+				ForgeTrade.add_topic(s,rows)
 				rows.append(s.row("go:craft:recipes","Compare patterns"))
 		if id in ["eldric","elena"] and s.near(id):
 			rows.append(s.row("go:mark:lessons","Study the Mark","Learn a field spell","mark"))
 		Memories.add_topics(s,id,rows)
+		Coppice.add_topic(s,id,rows)
+		preload("res://community/wren_post.gd").add_topic(s,id,rows)
 		if points >= 100:
 			rows.append(s.row("page:errand:" + id,quest[0], "Remember" if v.done.has(id) else "Personal request"))
 		if v.gift.get(id,0) != s.day and points < (1200 if v.married and v.partner == id else (1100 if v.partner == id else 1000)):
@@ -214,7 +242,7 @@ func _npc(s: State, id: String, card: bool) -> Dictionary:
 	return {"title":name_text,"body":body,"rows":rows,"portrait":id}
 
 func _injured(s: State, id: String) -> bool:
-	return s.social.injury.get(id,0) > s.day or (id == "marcus" and s.flags.get("injured",false))
+	return Voices.resting(s,id)
 
 func _gift(s: State, id: String, item: String) -> int:
 	var base := item.get_slice("@",0)
@@ -302,6 +330,14 @@ func _repair(s: State) -> Dictionary:
 func panel(s: State, page: String) -> Dictionary:
 	var p := page.split(":")
 	match p[0]:
+		"post":
+			return Post.panel(s)
+		"forge":
+			return ForgeTrade.panel(s)
+		"coppice":
+			var stump:=Coppice.panel(s,p)
+			if not stump.is_empty():return stump
+			return {"title":"A living stump","body":"The grove has changed.","rows":[s.row("close","Return")]}
 		"memory":
 			if p.size()==3 and Voices.PEOPLE.has(p[1]) and _together(s,p[1]):
 				var scene := Memories.panel(s,p[1],p[2])
@@ -454,6 +490,10 @@ func _personal(s: State, p: PackedStringArray) -> String:
 func act(s: State, action: String) -> String:
 	var p := action.split(":")
 	match p[0]:
+		"blade":
+			return ForgeTrade.act(s,action)
+		"coppice":
+			return Coppice.act(s,action)
 		"remember":
 			if p.size()==4 and Voices.PEOPLE.has(p[1]) and _together(s,p[1]) and Memories.choose(s,p[1],p[2],p[3]):
 				if p[1] == p[2]:

@@ -36,7 +36,12 @@ static func _loved(s: State) -> String:
 	var best := 299
 	for npc: String in bonds:
 		if int(bonds[npc]) > best:
-			friend = npc.capitalize()
+			var market:=preload("res://community/northgate.gd")
+			var stall:=market.merchant(npc)
+			var cottage:=market.resident(npc)
+			if stall>=0:friend=market.TRADERS[stall][0]
+			elif cottage>=0:friend=market.NEIGHBORS[cottage][0]
+			else:friend=npc.capitalize()
 			best = int(bonds[npc])
 	return friend
 

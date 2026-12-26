@@ -2,6 +2,7 @@ extends Node3D
 ## Work is a presentation of the resident's duty, never an inventory producer.
 ## Tool origins live in the same coordinate frame as the worker's feet.
 const Tools = preload("res://pilgrimage3d/job_tools.gd")
+const Smith = preload("res://pilgrimage3d/smith_cycle.gd")
 const Routes = preload("res://world/terrain.gd").ROUTINES
 const DAY := {
 	"marcus":"watch","lily":"flowers","martha":"market","elena":"medicine","thomas":"ledger",
@@ -20,10 +21,11 @@ const KITS := {
 const SMITH_FACE := Vector2(0.9486833,-0.3162278)
 const ANVIL := Vector3(0.092,0,0.607)
 const STRIKE := ANVIL+Vector3.UP*0.825
-const HEAD := Vector3(0,0.37,0.09)
+const HEAD := Vector3(0,.322,.082)
 const POINT := Vector3(0,0,0.32)
 var _tools: Dictionary[String,MeshInstance3D] = {}
 var duty := ""
+var smith: Smith
 
 static func night(minute: int) -> bool:
 	return minute<360 or minute>=1080
@@ -64,6 +66,10 @@ func _equip(role: String) -> void:
 	if duty==role: return
 	for item: MeshInstance3D in _tools.values(): item.hide()
 	duty = role
+	if duty=="smith" and not is_instance_valid(smith):
+		smith = Smith.new()
+		add_child(smith)
+	if is_instance_valid(smith): smith.visible = duty=="smith"
 	for id: String in KITS[role]:
 		if not _tools.has(id):
 			var item := MeshInstance3D.new()
@@ -83,7 +89,13 @@ func act(actor: Node3D, role: String, t: float, still: bool) -> void:
 	var u := 0.5+0.5*sin(2.86*t)
 	match role:
 		"smith":
-			_forge(actor,body,head,0.22 if still else fposmod(t,1.32)/1.32,still)
+			var seconds := Smith.time(t,still)
+			_tools.anvil.position = ANVIL
+			smith.pose(self,actor,seconds,still)
+			if seconds<=Smith.HAMMER_END:
+				var blow := fposmod(minf(seconds,Smith.BEAT*9.),Smith.BEAT)/Smith.BEAT
+				_forge(actor,body,head,blow,still)
+			smith.grip(actor,_tools.hammer,seconds)
 		"ledger","ward":
 			_study(actor,head,t,role=="ward")
 		"medicine":
@@ -95,10 +107,15 @@ func act(actor: Node3D, role: String, t: float, still: bool) -> void:
 			_hold(actor,1,"flask",Vector3(0.29-0.16*tilt,1.4-0.107*tilt,0.33),Vector3(0,0,2.0*tilt))
 		"flowers":
 			var stoop := smoothstep(0.04,0.93,0.5+0.5*sin(t*1.53))
-			body.rotation.x = 0.63*stoop
-			head.rotation.x = 0.28
-			_hold(actor,-1,"flowers",Vector3(-0.28,1.03-stoop*0.35,0.36),Vector3(0.34,0,0.33))
-			_reach(actor,1,Vector3(0.21,1.16-0.61*stoop,0.43+0.11*stoop))
+			# Bend both knees and shift weight back as the hand reaches.
+			stoop *= 1.0-actor.walk_weight
+			if actor._joints.has("foot_l"):
+				body.position += Vector3(.016,-.155,-.057)*stoop
+				actor.plant_feet()
+			body.rotation.x = .38*stoop
+			head.rotation.x = .25+.21*stoop
+			_hold(actor,-1,"flowers",Vector3(-.28,1.03-.33*stoop,.36),Vector3(.34,0,.33))
+			_reach(actor,1,Vector3(.21,1.16-.50*stoop,.43+.02*stoop))
 		"market":
 			head.rotation.x = 0.32+0.18*u
 			var grasp := Vector3(-0.06,1.015+bob,0.388)
@@ -106,8 +123,8 @@ func act(actor: Node3D, role: String, t: float, still: bool) -> void:
 			_reach(actor,1,grasp+Vector3(0.152,0.23*sin(t*1.89)+0.086,0.064))
 		"watch":
 			# The heel of the spear plants just outside the right boot.
-			var rot := Vector3(0.12+0.18*u,0,-0.08)
-			var foot := Vector3(0.402,0.015,0.082)
+			var rot := Vector3(0.09+0.108*u,0,-0.055)
+			var foot := Vector3(0.343,0.015,0.064)
 			_hold(actor,1,"spear",foot+Basis.from_euler(rot)*Vector3.UP*0.88,rot)
 			var scout := smoothstep(0.45,0.93,sin(1.57*t))
 			head.rotation.y = 0.75*sin(0.93*t)
@@ -134,23 +151,30 @@ func act(actor: Node3D, role: String, t: float, still: bool) -> void:
 			_reach(actor,-1,Vector3(-0.126,1.19-0.31*u,0.421))
 
 func _forge(actor: Node3D, body: MeshInstance3D, head: MeshInstance3D, u: float, still: bool) -> void:
-	var draw := smoothstep(0.045,0.36,u)*(1.0-smoothstep(0.42,0.515,u))
-	var rebound := smoothstep(0.527,0.581,u)*(1.0-smoothstep(0.58,0.81,u))
-	var lift := draw+0.21*rebound
-	var inspect := smoothstep(0.78,0.98,u)+1.0-smoothstep(0,0.08,u)
-	body.rotation.x = 0.14-0.2*draw
-	body.rotation.y = 0.18*draw
-	head.rotation.x = 0.29+0.12*draw+0.08*inspect
-	_tools.anvil.position = ANVIL
-	var hand := STRIKE-Basis.from_euler(Vector3(PI/2,0,0))*HEAD
-	hand = hand.lerp(Vector3(0.352,1.51,0.31),lift)+Vector3(0.028,0.066,-0.007)*inspect
-	_hold(actor,1,"hammer",hand,Vector3(PI/2-1.49*lift,0,-0.16*lift))
+	# Accelerate into contact instead of decelerating just above the iron.
+	var descent := clampf((u-.348)/.167,0.,1.)
+	var draw := smoothstep(.035,.335,u)*(1.-descent*descent)
+	var rebound := smoothstep(.543,.595,u)*(1.-smoothstep(.595,.742,u))
+	var lift := draw+.117*rebound
+	var inspect := smoothstep(.735,.956,u)+1.-smoothstep(0.,.125,u)
+	if actor._joints.has("foot_l"):
+		body.position += Vector3(.019,-.036,.013)*(1.-draw)
+		actor.plant_feet()
+	body.rotation.x = .157-.185*draw
+	body.rotation.y = .19*draw
+	head.rotation.x = .35+.12*draw+.08*inspect
+	var hand := STRIKE-Basis(Vector3.RIGHT,PI/2)*HEAD
+	hand = hand.lerp(Vector3(.333,1.482,.251),lift)
+	hand += Vector3(.024,.048,.137)*sin(PI*lift)+Vector3(.028,.072,-.007)*inspect
+	# The wrist trails the forearm, then turns the flat face onto the billet.
+	var lag := .195*sin(PI*descent)
+	_hold(actor,1,"hammer",hand,Vector3(PI/2-1.49*lift-lag,0,-.142*lift))
 	var grip := Vector3(-0.203,0.922,0.344)
 	var tip := STRIKE+Vector3(-0.144,0,0.002)
 	var turn := Quaternion(Vector3.BACK,grip.direction_to(tip))
 	grip = tip-turn*POINT
 	_hold(actor,-1,"tongs",grip,Basis(turn).get_euler())
-	var time := (u-0.515)*1.32
+	var time := (u-Smith.CONTACT)*Smith.BEAT
 	var plume: MeshInstance3D = _tools.spark
 	plume.visible = not still and time>=0.0 and time<0.29
 	if plume.visible:
@@ -183,4 +207,13 @@ func _hold(actor: Node3D, side: int, id: String, origin: Vector3, angle: Vector3
 	var held := _tools[id]
 	held.rotation = angle
 	held.position = origin
-	_reach(actor,side,held.transform*grasp)
+	var target := held.transform*grasp
+	# A travelling shoulder can pass just beyond full extension. Keep
+	# portable objects in the palm. The planted implements have fixed targets.
+	if id not in ["hammer","tongs","spear"]:
+		var upper: Node3D = actor._joints.arm_r if side>0 else actor._joints.arm_l
+		var shoulder: Vector3 = actor._body.transform*upper.position
+		var carried := shoulder+(target-shoulder).limit_length(.578)
+		held.position += carried-target
+		target = carried
+	_reach(actor,side,target)

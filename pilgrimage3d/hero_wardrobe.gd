@@ -1,21 +1,29 @@
 extends RefCounted
 ## Garments use the same body profile for their seams, piping and embossed panels.
 const MeshBuilder = preload("res://pilgrimage3d/hero_mesh.gd")
+const Armor = preload("res://pilgrimage3d/hero_armor.gd")
 const BODY := [
 	[0.78,0.221,0.173],[0.875,0.204,0.153],[0.955,0.169,0.127],
 	[1.045,0.159,0.124],[1.095,0.173,0.128],[1.21,0.196,0.144],
 	[1.3,0.217,0.15],[1.36,0.225,0.137],[1.406,0.20,0.116],[1.445,0.089,0.082]]
 
-static func build(g: MeshBuilder, look: Dictionary, detailed: bool) -> void:
+static func build(g: MeshBuilder, look: Dictionary, detailed: bool, armor: String="") -> void:
 	var outfit := int(look.get("outfit",0))
 	var n := 24 if detailed else 12
 	var torso: Array = []
 	g.finish_type = MeshBuilder.WOOL
+	if g.sleepwear:
+		g.base = Color("c9b79c")
 	for profile: Array in BODY:
 		torso.append([profile[0],profile[1],profile[2],0.0,0.0])
-	g.loft(torso,g.base,n)
+	g.loft(torso,g.base,n,false)
+	if g.sleepwear:
+		_linen(g,n)
+		return
 	_skirt(g,outfit,n)
-	if outfit == 2:
+	if not armor.is_empty():
+		Armor.torso(g,armor,detailed,_point)
+	elif outfit == 2:
 		_plate(g,n)
 	elif outfit == 3:
 		_stole(g,n)
@@ -30,6 +38,27 @@ static func build(g: MeshBuilder, look: Dictionary, detailed: bool) -> void:
 	_cowl(g,n)
 	g.finish_type = MeshBuilder.BRASS
 	_pin(g,int(look.get("pin",0)),detailed)
+
+# A soft bound neck, a short split placket, and tucks at the hem.
+static func _linen(g: MeshBuilder,n: int) -> void:
+	var edge := g.base.darkened(0.19)
+	g.loft([[1.424,0.155,0.107,0,0],[1.45,0.094,0.087,0,0],[1.461,0.084,0.081,0,0]],edge,n,false)
+	g.loft([[0.777,0.224,0.176,0,0],[0.795,0.221,0.173,0,0]],edge,n,false)
+	for side: float in [-1,1]:
+		g.tube([_point(side*0.24,1.427,0.014),_point(side*0.067,1.39,0.007),
+			_point(side*0.045,1.307,0.006)],[0.007,0.006,0.003],edge,5)
+		for i in 3:
+			var bottom: Array = []
+			var ridge: Array = []
+			for j in 5:
+				var t := j*0.25
+				var a := side*(0.34+i*0.36-0.18*t)
+				var y := 0.79+t*(0.19+i*0.025)
+				bottom.append(_point(a-0.09,y,0.002))
+				ridge.append(_point(a,y,0.002+0.013*sin(PI*t)))
+			_stitch(g,bottom,ridge,g.base.darkened(0.084))
+	for y: float in [1.326,1.369]:
+		g.ell(_point(0.0,y,0.009),Vector3(0.006,0.006,0.004),Color("845738"),Vector3.ZERO,6)
 
 static func _point(angle: float,y: float,margin: float) -> Vector3:
 	var a: Array = BODY[0]
@@ -196,7 +225,7 @@ static func _stole(g:MeshBuilder,n:int) -> void:
 				var a := side*(0.19+maxf(0,y-1.08)*1.36)
 				var off := 0.025 if y<0.9 else 0.014
 				g.quad(_point(a,y-0.029,off),_point(a+0.1,y,off),_point(a,y+0.029,off),_point(a-0.1,y,off),g.base)
-	g.loft([[1.04,0.18,0.143,0,0],[1.086,0.18,0.147,0,0],[1.099,0.174,0.13,0,0]],g.scarf,n)
+	g.loft([[1.04,0.18,0.143,0,0],[1.086,0.18,0.147,0,0],[1.099,0.174,0.13,0,0]],g.scarf,n,false)
 
 static func _baldric(g:MeshBuilder,outfit:int,detailed:bool) -> void:
 	g.finish_type = MeshBuilder.HIDE
@@ -224,10 +253,10 @@ static func _baldric(g:MeshBuilder,outfit:int,detailed:bool) -> void:
 static func _belt(g:MeshBuilder,detailed:bool) -> void:
 	g.finish_type = MeshBuilder.HIDE
 	var n := 24 if detailed else 12
-	g.loft([[0.948,0.173,0.131,0,0],[0.958,0.193,0.148,0,0],[1.019,0.187,0.145,0,0],[1.027,0.164,0.131,0,0]],g.trim.darkened(0.28),n)
+	g.loft([[0.948,0.173,0.131,0,0],[0.958,0.193,0.148,0,0],[1.019,0.187,0.145,0,0],[1.027,0.164,0.131,0,0]],g.trim.darkened(0.28),n,false)
 	if detailed:
 		for y: float in [0.964,1.013]:
-			g.loft([[y,0.193,0.149,0,0],[y+0.004,0.193,0.149,0,0]],g.trim.lightened(0.19),n)
+			g.loft([[y,0.193,0.149,0,0],[y+0.004,0.193,0.149,0,0]],g.trim.lightened(0.19),n,false)
 	g.tube([Vector3(-0.041,0.962,0.157),Vector3(0.041,0.962,0.157),Vector3(0.041,1.015,0.157),Vector3(-0.041,1.015,0.157),Vector3(-0.041,0.962,0.157)],[0.007],g.gold,5)
 	g.tube([Vector3(0.016,0.987,0.16),Vector3(0.053,0.987,0.16)],[0.004],g.gold,5)
 	# Bellows pouch with folded flap and brass fastening.

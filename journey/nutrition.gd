@@ -1,6 +1,7 @@
 extends RefCounted
 ## Food is preparation for a journey. Empty stomachs never take health or prevent actions.
 const State = preload("res://core/state.gd")
+const Swimming = preload("res://journey/swimming.gd")
 const Book = preload("res://craft/book.gd")
 const Stock = preload("res://craft/stock.gd")
 const FULL := 100.0
@@ -23,6 +24,12 @@ static func level(s: State) -> float:
 		return FULL
 	return clampf(float(value),0.0,FULL)
 
+static func record_meal(s: State, item: String) -> void:
+	s.flags.last_meal_at = s.elapsed
+	s.flags.last_meal_item = item
+	# This receipt is transient so the last bite won't replay on load.
+	s.set_meta(&"serving_id",int(s.get_meta(&"serving_id",0))+1)
+
 static func eat_phase(s: State) -> float:
 	var last: Variant = s.flags.get("last_meal_at",-1.0)
 	if typeof(last) not in [TYPE_INT,TYPE_FLOAT] or not is_finite(float(last)) or float(last)<0.0:
@@ -34,22 +41,35 @@ static func tick(s: State, dt: float) -> void:
 	if s.mode not in ACTIVE_MODES or dt<=0.0 or not is_finite(dt):
 		return
 	# One real second is one game minute. A whole day of steady walking costs
-	# 48 points. Menus, rooms, travel skips, sleep and duels do not advance it.
+	# 48 points. Ordinary menus, rooms and duels have no passive drain.
 	var exertion := 1.0
 	if s.battle.get("moving",false):
 		exertion += 1.0
 	if s.battle.get("aggro",false):
 		exertion += 0.5
+	_drain(s, dt * exertion)
+
+static func spend_time(s: State, minutes: int, working: bool) -> void:
+	if minutes <= 0:
+		return
+	# A passenger rests. A paid shift costs the same as walking, regardless
+	# of any movement or combat input left over when the menu opened.
+	s.flags.erase("last_meal_at")
+	_drain(s, float(minutes) * (2.0 if working else 1.0))
+
+static func _drain(s: State, effort: float) -> void:
 	var before := level(s)
-	var after := maxf(0.0,before-dt*exertion*DRAIN_SCALE[s.difficulty]/60.0)
+	var after := maxf(0.0,before-effort*DRAIN_SCALE[s.difficulty]/60.0)
 	s.flags.fullness_v1 = after
 	if before>HUNGRY and after<=HUNGRY:
 		s.notify("Hungry. Eat a snack or cook at the stove.")
 
-static func rest(s: State) -> void:
-	# Dawn gives a hungry pilgrim a way back to full strength without
-	# spending ingredients reserved for the tavern.
-	s.flags.fullness_v1 = maxf(level(s),40.0)
+static func rest(s: State, recovery: float = 1.0) -> void:
+	# A full night still offers a way back from empty provisions. Never
+	# take away an existing meal or replay its hand animation on waking.
+	s.flags.erase("last_meal_at")
+	var before := level(s)
+	s.flags.fullness_v1 = lerpf(before, maxf(before,40.0), recovery)
 
 static func stamina_bonus(s: State) -> float:
 	if s.mode not in ACTIVE_MODES or s.difficulty == 0:
@@ -72,7 +92,7 @@ static func meal_info(item: String) -> Dictionary:
 		"left":float(dish[4]),"effects":effects,"item":item}
 
 static func quick_item(s: State) -> String:
-	if s.mode == "arena" or s.hp<=0.0 or eat_phase(s)>=0.0:
+	if s.mode == "arena" or s.hp<=0.0 or eat_phase(s)>=0.0 or Swimming.active(s):
 		return ""
 	if level(s)>95.0 and s.hp>=s.max_hp:
 		return ""
@@ -90,6 +110,9 @@ static func future_item(s: State) -> String:
 static func eat_best(s: State) -> bool:
 	if s.mode=="arena" or s.hp<=0.0 or eat_phase(s)>=0.0:
 		return false
+	if Swimming.active(s):
+		s.notify("Reach the shore before eating.")
+		return false
 	var item := quick_item(s)
 	if item.is_empty():
 		s.notify("Already full." if s.hp>=s.max_hp and level(s)>95.0 else "No quick snack. Check Food in your pack.")
@@ -99,6 +122,9 @@ static func eat_best(s: State) -> bool:
 static func eat(s: State, item: String, confirmed: bool) -> bool:
 	var base := Stock.base(item)
 	if s.mode=="arena" or s.hp<=0.0 or s.count(item)<=0:
+		return false
+	if Swimming.active(s):
+		s.notify("Reach the shore before eating.")
 		return false
 	var fruit := FRUIT.has(item)
 	if fruit and s.hp>=s.max_hp and level(s)>95.0:
@@ -118,8 +144,7 @@ static func eat(s: State, item: String, confirmed: bool) -> bool:
 	if not fruit:
 		s.craft.buffs[dish.role] = dish
 	s.flags.fullness_v1 = minf(FULL,before+nourishment(item))
-	s.flags.last_meal_at = s.elapsed
-	s.flags.last_meal_item = base
+	record_meal(s,base)
 	s.sound("eat")
 	var gains := PackedStringArray()
 	if s.hp>before_hp:

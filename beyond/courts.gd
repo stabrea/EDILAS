@@ -174,7 +174,13 @@ static func panel(s: State, id: String) -> Dictionary:
 	if resolved:
 		body = str(court[resolved][3])+"\n\n"+str(court[resolved][1])
 	elif not _near(s,id):
-		body = "Descend to the final stairs of %s. Resolve the errand there first. The audience can wait until you come back." % record.name
+		body = "Descend to the final stairs of %s." % record.name
+		if not eligible(s,id):
+			body += " Recover %s there to open the audience." % record.object
+		if _trusted(s,id):
+			body += " You have a witness because you returned the object."
+		else:
+			body += " Returning the object earns a witness, but you may enter the court alone."
 		if s.mode == "field":
 			rows.append(s.row("pin:"+id,"Pin the entrance",record.name,"map"))
 	elif state.won:

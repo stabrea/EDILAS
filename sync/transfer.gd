@@ -53,18 +53,24 @@ func export_record(source_folder: String, slot: int, output_folder: String) -> b
 		return false
 	return true
 
-func import_record(input_folder: String, destination_folder: String, destination_slot: int) -> bool:
+func read_export(input_folder: String) -> PackedByteArray:
 	error = ""
-	if not input_folder.is_absolute_path() or input_folder.simplify_path() != input_folder or not (_name_ok(destination_folder,"sync_test_") or _name_ok(destination_folder,"sync_branch_")) or destination_slot < 1 or destination_slot > Archive.SLOT_COUNT:
-		error = "Choose an absolute input and a new branch with a valid slot."
-		return false
-	var source_path := input_folder.path_join("pilgrimage.edilas")
+	if not input_folder.is_absolute_path() or input_folder.simplify_path()!=input_folder:
+		error = "Choose an exported folder."
+		return PackedByteArray()
 	var source := Archive.new("sync_test_reader",true)
-	var bytes: PackedByteArray = source._bytes(source_path)
-	if not source.error.is_empty() or bytes.size() < Archive.HEADER + Archive.DIGEST:
+	var bytes := source._bytes(input_folder.path_join("pilgrimage.edilas"))
+	if not source.error.is_empty() or bytes.size()<Archive.HEADER+Archive.DIGEST:
 		error = "Export cannot be read."
+		return PackedByteArray()
+	return bytes
+
+func import_record(input_folder: String, destination_folder: String, destination_slot: int) -> bool:
+	if not (_name_ok(destination_folder,"sync_test_") or _name_ok(destination_folder,"sync_branch_")) or destination_slot < 1 or destination_slot > Archive.SLOT_COUNT:
+		error = "Choose a new branch with a valid slot."
 		return false
-	return import_bytes(bytes,destination_folder,destination_slot)
+	var bytes := read_export(input_folder)
+	return not bytes.is_empty() and import_bytes(bytes,destination_folder,destination_slot)
 
 func import_bytes(bytes: PackedByteArray, destination_folder: String, destination_slot: int) -> bool:
 	error = ""

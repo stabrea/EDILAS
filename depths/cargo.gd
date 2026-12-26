@@ -4,7 +4,7 @@ extends RefCounted
 ## investigation follows Nell restoring the wages her crew never received.
 ## All entries use stable floor numbers, not a procedural name or display order.
 const RESTORE := {
-	1:["The seed house","martha","garden",1.0,"+1 carrot per tended harvest","In Martha’s new greenhouse, six orange shoots push up through a layer of coal dust."],
+	1:["The seed house","martha","garden",1.0,"+1 crop per tended harvest","In Martha’s new greenhouse, six orange shoots push up through a layer of coal dust."],
 	2:["The common forge","garrett","build",0.20,"20% off building materials, rounded up","Garrett lifts the smithy latch off its hinges. “Can't have the little ones thinking a forge is private property.”"],
 	3:["The long kitchen","harold","quality",0.10,"+10% chance of better kitchen work","Harold has a second stove. The miners come at dawn and put their boots in front of both."],
 	4:["Lamps for the missing","thomas","sell",0.10,"+10% to sales and caravan rates, before caps","Every wick carries the name of a missing worker. The evening caravans follow their light through the pass."],

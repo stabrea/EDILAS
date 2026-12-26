@@ -20,6 +20,9 @@ static func panel(s: State) -> Dictionary:
 	var rows: Array = []
 	var data := choices(s)
 	var body := "Four echoes wait beside the shrines in the Shadow World. Each can be carried to Eldric after finding the spool. You can retreat and revisit missed echoes."
+	var spool_found:bool=s.flags.beyond.finds.has("shadow")
+	if spool_found:
+		body = "The spool is accounted for. Share each memory beside Eldric in Haven. You can return to the shrines for any echoes you missed."
 	if available(s):
 		var n := s.floor_no - 1
 		var echo: Dictionary = ECHOES[n]
@@ -28,7 +31,7 @@ static func panel(s: State) -> Dictionary:
 		if saved.is_empty():
 			rows.append(s.row("shadow:choose:%d:a" % n, echo.a, "At home: " + str(echo.effect_a)))
 			rows.append(s.row("shadow:choose:%d:b" % n, echo.b, "At home: " + str(echo.effect_b)))
-			body += "\n\nChoose one. Take it to Eldric after you find the spool. Existing stat caps still apply."
+			body += "\n\nChoose one. " + ("Take it to Eldric in Haven." if spool_found else "Take it to Eldric after you find the spool.") + " Existing stat caps still apply."
 		else:
 			body += "\n\nYou chose: " + str(echo[saved.choice])
 		for index: int in ECHOES.size():
@@ -58,6 +61,8 @@ static func record(s: State, n: int) -> Dictionary:
 	var body: String = echo.story + "\n\nYou chose: " + str(echo[choice])
 	if entry.get("delivered", false):
 		body += "\n\n" + str(echo["after_"+choice]) + "\n" + str(echo["effect_"+choice])
+	elif s.flags.beyond.finds.has("shadow"):
+		body += "\n\nBring this memory to Eldric in Haven. Choose Share beside him in Echoes of Haven."
 	else:
 		body += "\n\nFind the spool and bring this memory to Eldric in Haven."
 	return {"title":echo.title, "body":body, "rows":[s.row("back","Back")]}

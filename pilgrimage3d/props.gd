@@ -113,11 +113,20 @@ static func _ring(m: Batch, y: float, radius: float, height: float, depth: float
 		m.box(pos,Vector3(span*0.975,height,depth),shade,Vector3(0,a,0))
 
 static func _well(m: Batch) -> void:
-	m.tube(Vector3.ZERO,Vector3(0,0.44,0),0.57,0.54,MORTAR,12)
-	_ring(m,0.105,0.51,0.20,0.19,12)
-	_ring(m,0.301,0.50,0.177,0.15,12,PI/12)
-	_ring(m,0.46,0.51,0.13,0.213,12)
-	m.tube(Vector3(0,0.444,0),Vector3(0,0.45,0),0.414,0.414,Color("#1c5a68"),16)
+	# Match the operating shaft's waterline. Keep the lip below the .49 m
+	# camera cutaway so nearby players see the inner stonework instead of
+	# a flat disc with missing coping stones.
+	m.tube(Vector3.ZERO,Vector3.UP*.207,.57,.48,MORTAR,12)
+	_ring(m,.09,.51,.18,.19,12)
+	_ring(m,.259,.51,.158,.19,12,PI/12)
+	_ring(m,.413,.51,.148,.213,12)
+	m.tube(Vector3.UP*.21,Vector3.UP*.213,.434,.434,Color("#164453"),24)
+	# Two small reflected highlights sit just inside the shadow of the wall.
+	for i in 6:
+		var a:=i*.19
+		var p:=Vector3(.29*sin(a),.215,.29*cos(a))
+		var q:=Vector3(.29*sin(a+.19),.215,.29*cos(a+.19))
+		m.tube(p,q,.005,.005,Color("#4f8a93"),4)
 	for edge: float in [-1.0,1.0]:
 		var x := edge*0.494
 		m.box(Vector3(x,1.08,0),Vector3(0.119,1.36,0.135),PLANK)

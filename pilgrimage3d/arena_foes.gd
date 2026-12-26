@@ -121,25 +121,33 @@ func pose(time: float, state: String, phase: float, stage: int, hit: float, redu
 		strike = 1.0-smoothstep(0.0,0.26,p)
 	var shift := sin(PI*p) if state=="shift" else 0.0
 	var down := smoothstep(0,1,p) if state=="death" else 0.0
-	var flinch := clampf(hit,0,1)
+	# The contact flash is immediate. The mass of the body follows the
+	# blow, settling after the head. Keep attack silhouettes readable.
+	var flash := clampf(hit,0,1)
+	var age := 1.0-flash
+	var weight := 0.44 if state in ["strike","tell"] else 1.0
+	if reduced: weight *= 0.42
+	var flinch := weight*(smoothstep(0.0,0.19,age)-smoothstep(0.19,0.92,age))
+	var settle := weight*(smoothstep(0.23,0.66,age)-smoothstep(0.66,1.0,age))
 	var stun := 1.0 if state=="stunned" else 0.0
 	var walk := sin(p*TAU) if state=="close" else 0.0
-	var accent := maxf(shift,maxf(0.65*wind,flinch))
+	var accent := maxf(shift,maxf(0.65*wind,flash))
 	if reduced:
 		accent *= 0.24
-	var hue := Color("ffe1ac") if flinch>0.0 else _aura
-	var energy := accent*(0.50 if flinch>0.0 else 0.28)
+	var hue := Color("ffe1ac") if flash>0.0 else _aura
+	var energy := accent*(0.50 if flash>0.0 else 0.28)
 	var response := Vector3(hue.r,hue.g,hue.b)*energy
 	if not response.is_equal_approx(_response):
 		_surface.set_shader_parameter("response",response)
 		_response = response
-	_body.position = Vector3(0,0,-flinch*0.10)
-	_body.rotation = Vector3(-0.084*flinch+0.16*stun+0.13*down,0,down*0.13)
+	_body.position = Vector3(0,0,-flinch*0.091)
+	_body.rotation = Vector3(-0.095*flinch+0.027*settle+0.16*stun+0.13*down,0.053*flinch,down*0.13)
 	_body.scale = Vector3(1+down*0.1,1-0.83*down-0.08*stun+shift*0.06,1+0.10*down)
 	if _special:
 		_special.call("pose",t,state,p,stage,flinch,reduced)
 		return
 	var beat := sin(t*(2.3+stage*0.15))
+	var nod := 0.16*weight*(smoothstep(0.0,0.1,age)-smoothstep(0.10,0.59,age))
 	match _id:
 		"slime":
 			var squash := 1.0+0.043*beat-0.17*wind+0.16*strike-0.13*flinch+0.06*absf(walk)
@@ -149,7 +157,7 @@ func pose(time: float, state: String, phase: float, stage: int, hit: float, redu
 			_core.scale.y = 1.0-0.32*wind
 		"stone":
 			_head.position.y = 1.53+0.042*beat-0.14*wind-0.22*strike
-			_head.rotation.x = -0.16*wind+0.29*strike
+			_head.rotation.x = -0.16*wind+0.29*strike-nod
 			_head.rotation.y = -0.25*wind+0.13*strike
 			_core.scale = Vector3.ONE*(1.0+0.09*beat+0.32*wind)
 			for i: int in 2:
@@ -160,7 +168,7 @@ func pose(time: float, state: String, phase: float, stage: int, hit: float, redu
 				_arms[i].rotation.z = (1.0 if i==0 else -1.0)*(0.23+0.28*wind+0.05*beat)
 		"kraken":
 			_head.position.y = 2.45+0.10*beat+0.21*wind-0.21*strike
-			_head.rotation.x = -0.21*wind+0.15*strike
+			_head.rotation.x = -0.21*wind+0.15*strike-nod
 			_core.scale.y = 1.0-0.32*wind+0.07*strike
 			_core.rotation.y = -0.054*sin(t*1.6)*(1.0-wind)
 			for i: int in _arms.size():
@@ -172,7 +180,7 @@ func pose(time: float, state: String, phase: float, stage: int, hit: float, redu
 		"wyrm":
 			_head.position.y = 2.84+0.10*beat+0.17*wind-0.25*strike
 			_head.position.z = 0.26+0.05*sin(t*2.6)-0.34*wind+0.62*strike
-			_head.rotation.x = -0.34*wind+0.23*strike+0.055*beat
+			_head.rotation.x = -0.34*wind+0.23*strike+0.055*beat-nod
 			_head.rotation.y = 0.17*sin(t*1.6)*(1.0-strike)
 			_jaw.rotation.x = 0.11+0.040*beat+0.66*wind-0.10*strike
 			_core.scale.y = 1.0-0.28*wind

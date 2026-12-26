@@ -51,20 +51,29 @@ func _start(owner: String, repo: String, installed_code: int, mac_version: Strin
  if error != OK:
   return {"state":"error","message":"Could not start the release check (%d)." % error}
  _busy = true
- return {"state":"checking","message":"Checking the configured release source…"}
+ return {"state":"checking","message":"Checking for a new release…"}
 
 func _request(url: String) -> Error:
  return _http.request(url,PackedStringArray(["User-Agent: EDILAS","Accept: application/vnd.github+json","Cache-Control: no-cache","X-GitHub-Api-Version: 2022-11-28"]))
 
-func _finished(result: int, response: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+func _finished(result: int, response: int, headers: PackedStringArray, body: PackedByteArray) -> void:
  if not _busy:
   return
  _busy = false
  if result != HTTPRequest.RESULT_SUCCESS:
-  completed.emit({"state":"error","message":"Release check failed (network result %d)." % result})
+  completed.emit({"state":"error","message":"Update check failed. Reconnect and try again."})
+ elif response == 429 or (response == 403 and _rate_limited(headers)):
+  completed.emit({"state":"error","message":"Too many update checks. Try again later."})
  elif response != 200:
   completed.emit({"state":"error","message":"Release source returned HTTP %d." % response})
  elif not _mac_version.is_empty():
   completed.emit(Release.inspect_mac(_mac_version,body))
  else:
   completed.emit(Release.inspect_release(_owner,_repo,_version,body))
+
+static func _rate_limited(headers: PackedStringArray) -> bool:
+ for header: String in headers:
+  var name := header.get_slice(":",0).strip_edges().to_lower()
+  if name == "retry-after" or (name == "x-ratelimit-remaining" and header.get_slice(":",1).strip_edges() == "0"):
+   return true
+ return false

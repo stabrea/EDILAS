@@ -6,7 +6,10 @@ const Nodes = preload("res://journey/nodes.gd")
 const Angling = preload("res://view/angling.gd")
 const Fishing = preload("res://journey/fishing.gd")
 const Swimming = preload("res://journey/swimming.gd")
+const WetPath = preload("res://pilgrimage3d/wet_path.gd")
+const Hero = preload("res://pilgrimage3d/hero.gd")
 const WATER := -0.043
+const CATCH_SIZE := .79
 const FOAM := Color("#befaf1")
 const SURFACE := Color("#0a3041")
 const RAYS := {"trout":Color("#e96e41"),"pike":Color("#c9a452"),"lantern":Color("#ffa530"),
@@ -15,6 +18,7 @@ const INK := Color("#172730")
 const UP := Vector3.UP
 const CURRENT := [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
 
+var wet_path := WetPath.new()
 var _batch := ImmediateMesh.new()
 var _material := StandardMaterial3D.new()
 var _open := false
@@ -44,12 +48,14 @@ func _init() -> void:
 	host.name = "WeatherAndWater"
 	add_child(host)
 
-func sync(s: State, rod: RefCounted, reduced: bool, camera: Camera3D, world: RefCounted = null) -> void:
+func sync(s: State, rod: RefCounted, reduced: bool, camera: Camera3D, world: RefCounted = null, hero: Node3D = null) -> void:
+	# Sample the actual landing before the 24 Hz weather throttle.
+	if hero: wet_path.sample(s,hero,world,reduced)
 	var pole := rod as Angling
 	var fishing := pole != null and (pole.active or pole.landing > 0.0)
 	var t := 0.0 if reduced else s.elapsed
 	var key := hash([s.get_instance_id(),s.mode,s.place,s.weather,s.day,s.minute,s.region,
-		floori(t*24.0),camera.size,reduced,s.depleted.size(),s.blocks.size(),
+		floori(t*24.0),wet_path.revision,camera.size,reduced,s.depleted.size(),s.blocks.size(),
 		Vector2i(s.pos.round()) if reduced else Vector2i.ZERO])
 	if not fishing and key == _last:
 		return
@@ -60,8 +66,9 @@ func sync(s: State, rod: RefCounted, reduced: bool, camera: Camera3D, world: Ref
 	if s.mode == "field":
 		_school(s,t,world,pole,fishing,reduced)
 		if fishing:
-			_cast(s,pole,reduced)
+			_cast(s,pole,reduced,hero)
 		if not reduced:
+			if hero: wet_path.draw(self,t)
 			_wake(s,t)
 			if world:
 				_chimneys(s,world,t)
@@ -182,7 +189,7 @@ func _school(s: State, t: float, world: RefCounted, rod: Angling, fishing: bool,
 					_plants.append(p)
 				elif tile.get("object","")=="tree":
 					_grove.append(p)
-				elif tile.get("ground","")=="road" and hash(p)%3==0:
+				elif WetPath.surface(tile) in ["road","grass"] and WetPath.basin(p).y>0.0:
 					_lanes.append(p)
 	for i: int in _spots.size():
 		var p := _spots[i]
@@ -215,23 +222,20 @@ static func _lane(s: State, p: Vector2i, world: RefCounted) -> Vector2i:
 			return run
 	return Vector2i.ZERO
 
-# The stream is opaque. Keep the underwater flank in a shallow band above
-# the water plane, tint it with the stream and release it to full depth on lift.
+# Keep the keel below the opaque surface. Only water tint and occlusion
+# change as the same fish clears the stream.
 func _fish(p: Vector3, forward: Vector3, size: float, wave: float, species: String, landed: bool, close: bool) -> void:
 	var flank := forward.cross(UP).normalized()
-	var high := UP
+	if flank.is_zero_approx():flank=Vector3.RIGHT
+	var high := flank.cross(forward).normalized()
 	if landed:
-		flank = _camera.z
-		high = flank.cross(forward).normalized()
-		if high.dot(_camera.y)<0.0:
-			high = -high
 		p -= forward*0.31*size
 	var length := forward*size
 	var width := flank*size
 	# Keep the anatomical axis continuous as the head swings past the lens.
 	# Camera order only affects the surfaces, never the phase of the tail.
 	var near_side := width if flank.dot(_camera.z)>=0.0 else -width
-	var depth := high*size*(1.0 if landed else 0.14)
+	var depth := high*size
 	var tall := 0.69 if species=="pike" else (1.24 if species in ["sun","lantern"] else 1.0)
 	var scales: Color = Angling.SCALES.get(species,FOAM)
 	var fins: Color = RAYS.get(species,FOAM)
@@ -327,13 +331,15 @@ func _wake(s: State,t: float) -> void:
 		_arc(p,radius,forward.angle()-1.5,3.0,ink,13)
 		_arc(p,radius,forward.angle()+1.9,2.4,ink,9)
 
-func _cast(s: State, rod: Angling, quiet: bool) -> void:
+func _cast(s: State, rod: Angling, quiet: bool, hero: Node3D = null) -> void:
 	var pool := Vector2(rod.pool)
 	var dir := _at(s.pos.direction_to(pool),0.0)
 	if dir.is_zero_approx():
 		dir = Vector3.FORWARD
 	var side := dir.cross(UP)
 	var hand := _at(s.pos,1.04)+dir*0.32+side*0.145
+	if hero is Hero and not hero._hands.is_empty():
+		hand=to_local(hero._hands[0].global_transform*Hero.Food.GRIP)
 	var lift := clampf(1.0-rod.landing/1.2,0.0,1.0) if rod.landing > 0 else 0.0
 	var cast := smoothstep(0,0.52,rod.age) if rod._casting and not quiet and rod.landing<=0 else 1.0
 	var tug := (1.0-smoothstep(0,0.42,rod.age)) if rod._turn>1 and not quiet and rod.landing<=0 else 0.0
@@ -356,12 +362,12 @@ func _cast(s: State, rod: Angling, quiet: bool) -> void:
 	var pivot := _at(pool,WATER)+dir*(-0.13 if rod.species=="trout" else 0.13)
 	var float_pos := pivot+side*sin(3.0*age)*0.12+UP*cos(5.2*age)*0.026
 	var bob := tip.lerp(float_pos,cast)+UP*0.95*sin(PI*cast)-dir*tug*0.24
-	var facing := -1.0 if dir.dot(_camera.x)>0.0 else 1.0
+	var aim := (-dir if rod.species=="trout" else dir).rotated(UP,0.32*sin(age*3.0))
 	if rod.landing > 0.0:
 		# Lift beside the tip, over the water. Keep the first arc low enough
 		# that a companion on the bank remains readable at phone scale.
-		var raised := hand+dir*0.58+UP*0.57-_camera.x*facing*0.31
-		bob = raised if quiet else pivot.lerp(raised,smoothstep(0.0,0.88,lift))+(UP*0.67-_camera.x*facing*0.27)*sin(PI*lift)
+		var raised := hand+dir*0.58+UP*0.57+side*0.31
+		bob = raised if quiet else float_pos.lerp(raised,smoothstep(0.0,0.88,lift))+(UP*0.67+side*0.27)*sin(PI*lift)
 	var bite := rod._casting and age>0.52 and age<1.07 and rod.landing<=0
 	if bite:
 		bob.y -= 0.09*sin(PI*(age-0.52)/0.55)
@@ -375,9 +381,9 @@ func _cast(s: State, rod: Angling, quiet: bool) -> void:
 		# The mouth stays on the line as the fish breaks the surface, kicks
 		# and comes to rest hanging clear of the pilgrim's arm.
 		var beat := 0.0 if quiet else lift*21.0
-		var tilt := 0.92 if quiet else 0.64+0.34*lift+sin(beat)*0.22*(1.0-lift)
-		var suspended := _camera.x*(cos(tilt)*facing)+_camera.y*sin(tilt)
-		_fish(bob,suspended,1.42,beat,rod.species,true,true)
+		var tilt := 0.92 if quiet else smoothstep(0.,.45,lift)*(.64+.34*lift+sin(beat)*.22*(1.-lift))
+		var suspended := aim*cos(tilt)+UP*sin(tilt)
+		_fish(bob,suspended,CATCH_SIZE,beat,rod.species,true,true)
 		if not quiet and lift<0.55:
 			var rise := lift/0.55
 			_arc(pivot,0.18+rise*0.34,0.0,TAU,Color(FOAM,1.0-rise),15)
@@ -386,8 +392,7 @@ func _cast(s: State, rod: Angling, quiet: bool) -> void:
 				_glint(pivot+splash+UP*sin(PI*rise)*(0.39+0.14*(drop%3)),0.028,0.052,Color(FOAM,1.0-rise))
 		return
 	if cast >= 0.96:
-		var aim := (-dir if rod.species=="trout" else dir).rotated(UP,0.32*sin(age*3.0))
-		_fish(_at(pool,WATER)-aim*0.078,aim,0.79,age*8.0,rod.species,false,true)
+		_fish(bob-aim*(.31*CATCH_SIZE),aim,CATCH_SIZE,age*8.0,rod.species,false,true)
 	_glint(bob+UP*0.065,0.073,0.12,Color("#ef553d"))
 	_glint(bob+UP*0.11,0.047,0.054,Color.WHITE)
 	if cast >= 0.96:
@@ -475,6 +480,7 @@ func _storm(s: State,t: float) -> void:
 		var x := fposmod(i*11.213+y*0.23-s.pos.x+12.0,24.0)-12.0
 		var z := fposmod(i*7.874-s.pos.y+12.0,24.0)-12.0
 		var p := _at(s.pos+Vector2(x,z),y)
+		if preload("res://community/rain_shelter.gd").covered(s,p):continue
 		var dim := 0.32 if x*x+z*z<2.1 else 1.0
 		if snow:
 			_glint(p+Vector3(sin(t+i),0,cos(t*1.8+i))*0.31,0.026,0.032,Color("#ecfbff",0.85*dim))
@@ -484,11 +490,23 @@ func _storm(s: State,t: float) -> void:
 	if snow: return
 	var splashes := 0
 	for p: Vector2i in _lanes:
-		if s.blocks.has(p) or Vector2(p).distance_squared_to(s.pos)>56: continue
-		var phase := t*1.73+float(posmod(hash(p),81))*0.226
-		var age := fposmod(phase,1.0)
-		var center := _at(p,0.021)+Vector3(sin(floorf(phase)*14.9),0,cos(floorf(phase)*8.7))*0.24
-		_arc(center,0.028+age*0.159,phase,TAU,Color("#abdaff",(1.0-age)*(0.42 if heavy else 0.27)),7)
+		if s.blocks.has(p) or Vector2(p).distance_squared_to(s.pos)>20: continue
+		# The final falling streak and the spreading ring share an impact
+		# location. Keep the wind slope consistent with the sheet above.
+		var rate := 1.73 if heavy else 1.11
+		var phase := t*rate+float(posmod(hash(p),81))*0.226
+		var age := fposmod(phase,1.0)/rate-0.18
+		var center := WetPath.basin(p)
+		center.y=0.013
+		if preload("res://community/rain_shelter.gd").covered(s,center):continue
+		center+=Vector3(sin(floorf(phase)*14.9),0,cos(floorf(phase)*8.7))*0.036
+		if age<0.0:
+			var line := Vector3(0.23,1.0,0.0)
+			var drop := center-line*age*speed
+			_ribbon(drop,drop+line*0.24,0.014,Color("#c4e9f6",0.32))
+		else:
+			var spread := age/(1.0/rate-0.18)
+			_arc(center,0.028+spread*0.133,phase,TAU,Color("#abdaff",(1.0-spread)*(0.49 if heavy else 0.34)),7)
 		splashes+=1
 		if splashes>=(9 if heavy else 5): break
 
@@ -554,7 +572,10 @@ func _flock(s: State,t: float,world: RefCounted = null) -> void:
 	if _flight_id!=token:
 		_flight_id = token
 		_flight_origin = s.pos
-	var forward := _camera.x*(1.0 if pass_no%2==0 else -1.0)
+	# A seed and day give one world bearing. Orbit changes visibility,
+	# never the birds' course or their shadows.
+	var bearing:=float(posmod(hash([s.seed_value,s.day]),360))*PI/180.
+	var forward := Vector3.RIGHT.rotated(UP,bearing)*(1.0 if pass_no%2==0 else -1.0)
 	var wing := forward.cross(UP)
 	var winter := int((s.day-1)/7.0)%4==3
 	for i in 3:
@@ -571,10 +592,17 @@ func _flock(s: State,t: float,world: RefCounted = null) -> void:
 		var cap := Color("#20203a",alpha)
 		var breast := Color("#f3dbc0" if winter else "#e8904e",alpha)
 		var mantle := Color("#789198" if winter else "#556483",alpha)
-		_ribbon(tail,nose,0.113,cap)
-		_ribbon(center+forward*0.031-_camera.y*0.043,nose-_camera.y*0.035,0.061,breast)
-		_glint(nose,0.068,0.067,cap)
-		_tri(nose+_camera.y*0.027,nose+forward*0.126,nose-_camera.y*0.027,Color("#f4bb5e",alpha))
+		# World-space keels and shoulders preserve the same silhouette from
+		# a side or overhead view, including when turning back towards a bird.
+		var back:=center+UP*.063
+		var keel:=center-UP*.069
+		var bill:=nose+forward*.104
+		for flank:Vector3 in [center+wing*.07,center-wing*.07]:
+			_tri(tail,flank,back,mantle)
+			_tri(nose,back,flank,cap)
+			_tri(tail,keel,flank,cap)
+			_tri(nose,flank,keel,breast)
+		_tri(nose+UP*.023-wing*.026,bill,nose-UP*.023+wing*.026,Color("#f4bb5e",alpha))
 		for k: float in [-1.0,1.0]:
 			var dir := wing*k
 			var elbow := center+dir*0.237+UP*(0.06+flap*0.12)+forward*0.097

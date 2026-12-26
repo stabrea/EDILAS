@@ -33,6 +33,10 @@ static func build(panel: PanelContainer, data: Dictionary) -> void:
 			var b := _bind(panel,action,keys[action])
 			_pair(panel,LABELS.get(action,action.capitalize()),keys[action],b,MOUSE.get(action,""))
 	_pair(panel,"Pause / back","Esc")
+	_heading(panel,"Camera")
+	_pair(panel,"Turn and tilt","Middle drag")
+	_pair(panel,"Zoom","Mouse wheel")
+	_pair(panel,"Reset view","Middle double-click" if keys.values().has("Home") else "Home")
 	var reset: Button = panel._button("Restore default keys",16)
 	reset.set_meta("id","reset_keys")
 	reset.accessibility_description = "Press twice to reset keyboard bindings."
@@ -144,17 +148,21 @@ static func _device(panel: PanelContainer, data: Dictionary) -> void:
 	keyboard.pressed.connect(panel.chosen.emit.bind("page:keys_keyboard"))
 	panel.rows.append(keyboard)
 	panel.content.add_child(keyboard)
-	_pair(panel,"Move","Drag left pad" if touch else "Left stick")
+	_pair(panel,"Move","Drag the stick" if touch else "Left stick")
 	_pair(panel,"Jump in duels","Up" if touch else "Stick up")
+	_pair(panel,"Turn and tilt","Drag open ground" if touch else "Right stick")
+	_pair(panel,"Zoom","Pinch or spread" if touch else "LT / RT")
+	_pair(panel,"Reset view","Two-finger tap" if touch else "Press right stick")
+	if not touch:_hint(panel,"In local co-op the second player uses the right stick and triggers.")
 	for action: String in ["interact","next","attack","guard","dodge","heavy","switch","imprint"]:
 		var binding: String = names[action]
-		if touch and action in ["heavy","switch","imprint"]:
+		if touch and action in ["switch","imprint"]:
 			binding = "More › "+binding
 		_pair(panel,LABELS[action],binding)
 	_pair(panel,"Pause",names.pause)
 	if touch:
-		_hint(panel,"Slide diagonally to steer. Use your other thumb to strike.")
-		_hint(panel,"Next cycles nearby targets. Use acts on the highlighted one.")
+		_hint(panel,"Use the stick to move. Draw your weapon to reveal Strike and Roll.")
+		_hint(panel,"Next target changes the selection. Confirm the named action to use it.")
 		_hint(panel,"Swap changes weapons. Mark casts your spell or Imprint.")
 		_hint(panel,"Find tools in Pause › Your life here.")
 	else:

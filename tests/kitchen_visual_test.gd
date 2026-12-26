@@ -123,8 +123,11 @@ func _camera() -> void:
 	check(center.distance_to(field.interaction_center)<0.25,"pot centered in free area")
 	var shelf := view.camera.unproject_position(view._kitchen._board.global_position)
 	check(shelf.x>0 and shelf.x<2.0*field.interaction_center.x,"shelf in free area")
-	var close := view.camera.size
+	var work_fov := view.camera.fov
+	check(not view.following,"stove uses the dedicated interaction lens")
 	field.kitchen_route=""
 	field.refresh(game.s,{},"",Vector2i.ZERO,true,false)
-	check(not view._kitchen.visible and view.camera.size>close,"browse without camera changes")
+	check(not view._kitchen.visible and view.following and view.camera.fov>work_fov,"return to the wider perspective lens")
+	var pilgrim:=view.camera.unproject_position(Vector3(3,view._elevation,-2))
+	check(pilgrim.distance_to(view.size*.5)<.1,"after browsing, follow the pilgrim again")
 	field.free()

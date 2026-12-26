@@ -4,6 +4,7 @@ extends RefCounted
 ## Every style shares its geometry between villages, with one opaque surface
 ## for the structure and one for the amber light behind the glazing.
 
+const Threshold = preload("res://pilgrimage3d/threshold.gd")
 const TILES := ["47638c","77405f","67404d","338085","bb654a","593e80","39a282"]
 const RENDER := ["d49761","b78772","af8483","a5b5a0","dca270","ad92aa","ffe2a3"]
 const DARK := Color("302331")
@@ -28,12 +29,21 @@ static func make(anchor: Dictionary) -> Node3D:
 	if kind.begins_with("town"):
 		kind = "town"
 	var region := clampi(int(anchor.get("region",0)),0,TILES.size()-1) if kind=="town" else 0
-	var key := kind+str(region)
+	var dye:=int(anchor.get("dye",-1))
+	var key := kind+str(region)+"/"+str(dye)
+	if _finish == null:
+		_materials()
+	# Northgate porches also use the home art, but have their own layouts.
+	if kind=="home" and anchor.get("id","")=="home":
+		var farmhouse := Threshold.new()
+		farmhouse.name = "House_home"
+		if not _library.has("farmhouse"):
+			_library.farmhouse = Builder.new().farmhouse(_finish)
+		farmhouse.assemble(_library.farmhouse)
+		return farmhouse
 	if not _library.has(key):
-		if _finish == null:
-			_materials()
 		var builder := Builder.new()
-		builder.house(kind,region)
+		builder.house(kind,region,dye)
 		var mesh := ArrayMesh.new()
 		builder.body.bake(mesh,_finish)
 		builder.glass.bake(mesh,_finish)
@@ -126,13 +136,20 @@ class Builder:
 	var eave: float
 	var rise: float
 
-	func house(kind: String,region: int) -> void:
+	func style(kind: String,region: int,dye: int) -> void:
 		rng.seed = 253+region*12+kind.length()
 		var hall := kind=="town"
 		roof = Color(TILES[region]) if hall else Color({"shop":"398378","tavern":"ac433a"}.get(kind,"be643e"))
 		plaster = Color(RENDER[region]) if hall else Color({"shop":"edc188","tavern":"dc9f67"}.get(kind,"ebba7f"))
+		if dye>=0:
+			roof=Color(TILES[dye])
+			plaster=Color(RENDER[(dye+3)%7])
 		eave = 2.7 if hall else (2.58 if kind=="tavern" else 2.42)
 		rise = 1.45 if hall else (1.02 if kind=="shop" else 1.26)
+
+	func house(kind: String,region: int,dye: int=-1) -> void:
+		style(kind,region,dye)
+		var hall := kind=="town"
 		box(Vector3(0,eave*0.5,0),Vector3(2.78,eave,2.78),plaster,Finish.LIME)
 		box(Vector3(0,0.19,0),Vector3(2.91,0.38,2.91),IRON)
 		wall(false,kind)
@@ -215,8 +232,7 @@ class Builder:
 		body.face(c,d,t,r,col.lightened(.11))
 		body.face(d,a,p,t,col.darkened(.18))
 
-	func wall(side: bool,kind: String) -> void:
-		var top := eave-0.15
+	func foundation() -> void:
 		# Two staggered courses of dressed stone. Gaps reveal the dark mortar.
 		for course: int in 2:
 			var step := 2.9/7.0
@@ -224,7 +240,12 @@ class Builder:
 				var a := maxf(-1.45,-1.45+(float(i)+course*.5)*step)
 				var b := minf(1.45,-1.45+(float(i+1)+course*.5)*step)
 				stone(a+.007,b-.007,0.095+0.187*course,STONE.darkened(rng.randf_range(0,.24)))
+
+	func wall(side: bool,kind: String,open_lane := false) -> void:
+		var top := eave-0.15
+		if not open_lane: foundation()
 		for h: float in [0.41,top]:
+			if open_lane and h<1.0: continue
 			box(Vector3(0,h,1.388),Vector3(2.9,.14,.12),BARK)
 			flat(0,h+.032,1.45,2.90,.024,OAK)
 		for x: float in [-1.36,-0.57,0.57,1.36]:
@@ -314,28 +335,40 @@ class Builder:
 			body.triangle(crown,a,b,col.lightened(.24 if i==3 else .09))
 			body.triangle(base,b,a,col.darkened(.18))
 
-	func door(kind: String) -> void:
+	func steps() -> void:
 		for i: int in 3:
 			box(Vector3(0,.061+.108*i,1.64-.12*i),Vector3(1.28-.11*i,.115,.29),STONE.darkened(.21-.067*i),Finish.STONEWORK)
+
+	func door(kind: String) -> void:
+		steps()
 		box(Vector3(0,1.18,1.42),Vector3(1.05,1.89,.13),BARK)
 		flat(0,1.19,1.49,.92,1.78,DARK)
+		leaf(kind)
+		jamb()
+
+	func leaf(kind: String,foot := .316) -> void:
+		var height := 1.596-foot
 		var paint := OAK.lerp(roof,.43 if kind=="home" else .82)
 		for i: int in 6:
 			var x := (float(i)-2.5)*.149
-			flat(x,.956,1.494,.135,1.28,paint.darkened(.11+float(i%3)*.055),Finish.WOOD)
-			flat(x-.057,.956,1.496,.017,1.28,paint.lightened(.075),Finish.WOOD)
-			flat(x,1.74,1.496,.13,.30,AMBER,Finish.LAMP)
-			flat(x,1.95,1.496,.13,.092,CREAM,Finish.LAMP)
+			flat(x,foot+height*.5,1.494,.135,height,paint.darkened(.11+float(i%3)*.055),Finish.WOOD)
+			flat(x-.057,foot+height*.5,1.496,.017,height,paint.lightened(.075),Finish.WOOD)
 		for h: float in [.45,1.21,1.55]:
 			box(Vector3(0,h,1.504),Vector3(.9,.058,.042),IRON)
 			for x: float in [-.387,.387]:
 				flat(x,h,1.528,.039,.04,BRASS)
+		flat(.31,1.014,1.502,.13,.216,IRON)
+		facet(Vector3(.31,1.02,1.555),Vector3(.071,.072,.065),BRASS)
+
+	func jamb() -> void:
+		for i: int in 6:
+			var x := (float(i)-2.5)*.149
+			flat(x,1.74,1.496,.13,.30,AMBER,Finish.LAMP)
+			flat(x,1.95,1.496,.13,.092,CREAM,Finish.LAMP)
 		for s: float in [-1,1]:
 			box(Vector3(.49*s,1.147,1.49),Vector3(.095,1.71,.09),OAK)
 			beam(Vector3(.49*s,1.91,1.5),Vector3(.275*s,2.116,1.5),.117,OAK)
 		box(Vector3(0,2.116,1.495),Vector3(.605,.12,.122),OAK)
-		flat(.31,1.014,1.502,.13,.216,IRON)
-		facet(Vector3(.31,1.02,1.555),Vector3(.071,.072,.065),BRASS)
 		facet(Vector3(0,2.114,1.56),Vector3(.081,.115,.06),BRASS)
 
 	func lamp(x: float,y: float) -> void:
@@ -584,3 +617,84 @@ class Builder:
 			var b := pole+Vector3(.143*(i+1),.482+.065*sin((i+1)*1.3),.086*sin((i+1)*.97))
 			body.face(a-Vector3.UP*.405,b-Vector3.UP*.405,b,a,roof.lightened(.048*float(i%3)))
 			body.face(a-Vector3.UP*.415,b-Vector3.UP*.415,b-Vector3.UP*.37,a-Vector3.UP*.37,BRASS)
+
+	# Bake once per section. All panels use the same material and grain map.
+	func section(material: Material) -> ArrayMesh:
+		var mesh := ArrayMesh.new()
+		body.bake(mesh,material)
+		if not glass.v.is_empty(): glass.bake(mesh,material)
+		body = Surface.new()
+		glass = Surface.new()
+		return mesh
+
+	func farmhouse(material: Material) -> Dictionary:
+		style("home",0,-1)
+		var parts := {}
+		box(Vector3(0,.19,0),Vector3(2.91,.38,2.91),IRON)
+		foundation()
+		steps()
+		# Leave the walking line between the two shoulders of the wall.
+		for side: float in [-1,1]:
+			box(Vector3(.943*side,.449,1.34),Vector3(.995,.138,.212),BARK)
+			box(Vector3(.943*side,.525,1.34),Vector3(.995,.042,.232),OAK)
+		# Keep the hinge side in the cut so the open door stays attached.
+		box(Vector3(-.505,1.015,1.405),Vector3(.106,1.27,.155),BARK)
+		for y: float in [.473,1.52]:
+			box(Vector3(-.457,y,1.47),Vector3(.069,.112,.067),BRASS)
+		box(Vector3(0,.396,1.385),Vector3(.894,.032,.172),BIRCH)
+		box(Vector3(0,1.393,-1.32),Vector3(2.78,2.026,.14),plaster,Finish.LIME)
+		box(Vector3(0,2.31,-1.252),Vector3(2.78,.156,.17),BARK)
+		box(Vector3(0,.486,-1.235),Vector3(2.76,.16,.1),OAK)
+		for side: float in [-1,1]:
+			box(Vector3(side*.52,1.39,-1.247),Vector3(.09,2.02,.135),BARK)
+			beam(Vector3(.52*side,1.913,-1.21),Vector3(.92*side,2.316,-1.21),.085,OAK)
+			pane(.90*side,1.6,-1.212,.484,.709)
+		parts.Footing = section(material)
+
+		# The actual leaf rotates about the left pintle. The transom and
+		# lintel remain part of the opening, leaving a clear aperture below.
+		box(Vector3(0,1.0,1.456),Vector3(.887,1.182,.071),OAK)
+		leaf("home",.419)
+		parts.OakDoor = section(material)
+		for side: float in [-1,1]:
+			box(Vector3(.918*side,1.456,1.32),Vector3(.944,1.904,.14),plaster,Finish.LIME)
+			for edge: float in [-1,1]:
+				var x := .963*side+.304*edge
+				box(Vector3(x,1.20,1.457),Vector3(.097,.862,.049),Color("29625a"),Finish.WOOD)
+				for y: float in [.89,1.53]:
+					box(Vector3(x,y,1.489),Vector3(.102,.055,.023),IRON)
+					flat(x,y,1.503,.026,.027,BRASS)
+		box(Vector3(0,2.0,1.32),Vector3(.916,.816,.14),plaster,Finish.LIME)
+		box(Vector3(0,1.856,1.42),Vector3(1.05,.537,.13),BARK)
+		flat(0,1.84,1.49,.92,.50,DARK)
+		wall(false,"home",true)
+		jamb()
+		lamp(.6,1.9)
+		for side: float in [-1,1]:
+			frame = Basis(Vector3.UP,side*PI*.5)
+			gable(false)
+		frame = Basis.IDENTITY
+		shingles()
+		chimney(Vector3(-.86,eave+rise,-.43))
+		parts.FrontAndRoof = section(material)
+
+		for side: float in [-1,1]:
+			frame = Basis(Vector3.UP,side*PI*.5)
+			box(Vector3(0,1.4,1.32),Vector3(2.78,2.04,.14),plaster,Finish.LIME)
+			wall(true,"home")
+			box(Vector3(0,2.323,1.223),Vector3(2.71,.146,.177),BARK)
+			box(Vector3(0,1.386,1.234),Vector3(.086,1.895,.119),OAK)
+			parts["East" if side>0 else "West"] = section(material)
+
+		frame = Basis.IDENTITY
+		for i: int in 14:
+			box(Vector3(0,.394,-1.235+.19*i),Vector3(2.76,.028,.184),
+				Color("92583d").darkened(.041*((i*7)%4)),Finish.WOOD)
+		box(Vector3(0,.416,.664),Vector3(.61,.016,1.24),Color("702935"))
+		for side: float in [-1,1]:
+			box(Vector3(.261*side,.43,.664),Vector3(.016,.013,1.203),BRASS)
+			box(Vector3(0,.43,.664+.566*side),Vector3(.549,.013,.018),BRASS)
+			box(Vector3(1.345*side,.463,0),Vector3(.19,.141,2.65),BARK)
+			box(Vector3(1.345*side,.546,0),Vector3(.22,.035,2.65),OAK)
+		parts.BoardsAndSills = section(material)
+		return parts

@@ -1,6 +1,7 @@
 extends RefCounted
 ## Corruption bestiary. Each rigid part is a single vertex-coloured mesh.
 ## Coordinates are relative to the animated socket, with +Z facing forward.
+const Mammal = preload("res://pilgrimage3d/beast_anatomy.gd")
 const Ink = preload("res://pilgrimage3d/figure_mesh.gd")
 const DARK := "1e1831"
 const IVORY := "ffe7ba"
@@ -36,13 +37,69 @@ const FORMS := {
 	"Shepherd Sentinel":["knight","eadbb0",GOLD], "Architect Construct":["golem","cec1ab",GOLD]
 }
 
+# Carry the last part of the lunge on the countdown. The first frame after
+# resolution is already at contact, with only the recovery left to play.
+static func field_pose(actor: Node3D, mob: Dictionary, clock: float, pace: float,
+		action: String, phase: float, reduced: bool, travel := -1.) -> void:
+	if action == "windup":
+		var release := minf(.105,float(mob.tell_total)*.19)
+		# Stay braced if the pin lasts past the end of the charge.
+		if mob.tell < release and not (mob.line and mob.root>mob.tell):
+			phase = .30*(1.0-mob.tell/release)
+			action = "attack"
+		else:
+			phase = clampf(phase*mob.tell_total/(mob.tell_total-release),0.,1.)
+	elif action == "attack":
+		phase = .30+.70*phase
+	var impact: Dictionary = mob.get("recoil",{})
+	var age := float(mob.age)-float(impact.get("age",-1.))
+	var reacting := age>=0. and age<.23 and not impact.is_empty()
+	# The generic hit pose always reels backwards. A weapon contact has
+	# a real incoming vector, even when the creature turns on that tick.
+	if reacting and action=="hit":
+		action = "idle"
+	actor.pose(clock,pace,action,phase,travel)
+	if not reacting:
+		return
+	var body: MeshInstance3D = actor._body
+	var axis: Vector2 = impact.axis
+	var push: Vector2 = impact.push
+	var local := actor.basis.inverse()
+	var incoming := (local*Vector3(axis.x,0,axis.y)).normalized()
+	var load := smoothstep(.0,.045,age)*(1.-smoothstep(.045,.23,age))
+	var weight := float(impact.force)*load
+	if mob.titan or mob.elite=="Juggernaut":
+		weight *= .36
+	if reduced or mob.tell>0. or action=="attack":
+		weight *= .26
+	# Smooth only the rendered displacement. Never shift the simulation,
+	# its aiming direction, the shadow anchor or the threat footprint.
+	if not reduced and mob.tell<=0. and age<.105:
+		body.position -= local*Vector3(push.x,0,push.y)*(1.-smoothstep(0.,.105,age))
+	body.position += incoming*.15*weight
+	body.rotation.y += incoming.x*.115*weight
+	var gel: bool = actor._kind in ["slime","toad","jelly"]
+	var squash := (.19 if gel else .056)*weight
+	body.scale *= Vector3(1.+.48*squash,1.-squash,1.+.48*squash)
+	body.position.y *= 1.-squash
+	if actor._head:
+		# Preserve the moving jaw socket while the head lags behind the
+		# shoulder and catches up on the way out of the stagger.
+		var head: MeshInstance3D = actor._head
+		var jaw: MeshInstance3D = actor._joints.get("jaw")
+		var hinge := head.transform.affine_inverse()*jaw.transform if jaw else Transform3D.IDENTITY
+		head.rotation += Vector3(incoming.z*.28,incoming.x*.24,-incoming.x*.12)*weight
+		if jaw:
+			jaw.transform = head.transform*hinge
+
 static func build(id: String, species: String = "") -> Dictionary:
 	var def: Array = FORMS.get(species,FORMS.get(id,[id,"5e507b",ROSE]))
 	var form: String = def[0]
 	var coat: String = def[1]
 	var trim: String = def[2]
 	match form:
-		"wolf","rabbit","bear","deer","wyrm": return _beast(form,coat,trim)
+		"wolf","rabbit","bear","deer": return Mammal.build(form,coat,trim)
+		"wyrm": return _wyrm(coat,trim)
 		"slime","toad","jelly": return _gel(form,coat,trim)
 		"crawler": return _crawler(coat,trim)
 		"imp","spore","siren","bird","clock","sprite": return _fae(form,coat,trim)
@@ -69,88 +126,58 @@ static func _spore(m:Ink, base:Vector3, h:float, color:String) -> void:
 	m.oval(top,v(.59,.32,.59)*h,color,7,4)
 	m.oval(top+v(.15,.24,.16)*h,Vector3.ONE*h*.13,IVORY,5,3)
 
-static func _beast(form:String,c:String,t:String) -> Dictionary:
+static func _wyrm(c:String,t:String) -> Dictionary:
+	# A squat, finned tide runner. Its tail and paired flukes share a
+	# single sweep, with a low snout and horns rooted behind the eye.
 	var parts := {}
-	var bear := form=="bear"
-	var deer := form=="deer"
-	var rabbit := form=="rabbit"
-	var wyrm := form=="wyrm"
-	var height := .93 if deer else (.45 if rabbit else (.85 if bear else .64))
-	var shoulder := .23 if rabbit else .36
-	var girth := .39 if bear else (.21 if rabbit else .25)
 	var under := _shade(c,-.35)
-	var body := Ink.new()
-	body.oval(v(0,0,-.02),v(girth,girth*1.10,shoulder*1.55),c)
-	body.oval(v(0,.03,shoulder*.76),v(girth*1.15,girth*1.28,girth*1.14),c)
-	var head_pos := v(0,.56 if deer else girth*.65,shoulder+(.11 if rabbit else .21))
-	body.rod(v(0,.02,shoulder*.7),head_pos,girth*.96,girth*.56,c)
-	body.oval(head_pos*.76,v(girth*.82,.21,.18),_shade(c,.38),7,5)
-	for i: int in 5:
-		var p := v(0,girth*.88,shoulder*(.98-.46*i))
-		body.rod(p,p+v(0,.14+.045*cos(i),-.22),.095,.006,t if not rabbit else c,5)
-	if t==MOSS:
-		_spore(body,v(.12,girth*.84,.13),.2,"cc6669")
-		_spore(body,v(-.11,girth*.82,.24),.16,"d59569")
-	elif t==FIRE:
-		for i:int in 5:
-			var root := v(0,girth*.91,shoulder*(1.13-.39*i))
-			body.rod(root,root+v(.07*sin(i),.206+.072*cos(i),-.114),.095,.005,GOLD,5)
-	elif t==SEA:
-		for side:int in [-1,1]:
-			for i:int in 3:
-				var dorsal := v(side*.151,.141,.184-.175*i)
-				body.rod(dorsal,dorsal+v(.18*side,.18,-.25),.079,.006,ICE,4)
-	parts.body = [v(0,height,0),body.finish()]
-	var head := Ink.new()
-	head.oval(Vector3.ZERO,v(.234,.235,.246) if not bear else v(.31,.313,.297),c,9,6)
-	head.oval(v(0,-.085,.21),v(.16,.107,.132 if rabbit else .208),_shade(c,.38),8,5)
-	head.oval(v(0,-.04,.31 if rabbit else .374),v(.071,.062,.059),DARK,7,4)
-	head.oval(v(0,-.133,.278),v(.121,.032,.095),DARK,7,4)
-	for side: int in [-1,1]:
-		var x := float(side)
-		if bear:
-			head.oval(v(x*.205,.213,0),v(.12,.12,.075),under)
-			head.oval(v(x*.205,.213,.06),v(.077,.075,.029),t)
-		elif deer or wyrm:
-			var p := v(x*.15,.14,-.05)
-			var q := v(x*.35,.41,-.1)
-			head.rod(p,q,.066,.042,t)
-			head.rod(q,q+v(x*.14,.21,-.13),.044,.004,IVORY)
-			head.rod(q,q+v(-x*.02,.19,.11),.038,.004,t)
-			head.rod(p.lerp(q,.6),q+v(x*.17,-.03,.13),.035,.004,t)
-			head.oval(v(x*.255,.1,.02),v(.135,.065,.065),c,7,4,v(0,0,x*.44))
-		elif rabbit:
-			head.oval(v(x*.134,.35,-.068),v(.084,.28,.075),c,7,5,v(-.27,0,-x*.19))
-			head.oval(v(x*.134,.36,-.014),v(.047,.202,.038),t,7,5,v(-.27,0,-x*.19))
-		else:
-			head.rod(v(x*.119,.129,.01),v(x*.21,.401,-.086),.114,.004,under,6)
-			head.rod(v(x*.14,.176,.088),v(x*.195,.336,-.02),.058,.004,t,5)
-		if not deer and not rabbit:
-			head.rod(v(x*.096,-.096,.333),v(x*.073,-.228,.354),.037,.003,IVORY,5)
-		head.rod(v(x*.145,.012,.055),v(x*.32,-.158,-.05),.113,.006,under,6)
-	_eyes(head,.117,.044,.244 if bear else .183,.070,FIRE if not rabbit else ROSE)
-	parts.head = [head_pos,head.finish()]
-	for side: int in [-1,1]:
+	var m := Ink.new()
+	Mammal._length(m,[[-.52,.066,.09,.102],[-.43,.037,.18,.167],[-.24,0,.231,.216],
+		[-.02,-.019,.238,.221],[.26,.008,.237,.261],[.419,.052,.163,.188],
+		[.526,.113,.132,.15],[.597,.151,.119,.115]],c,_shade(c,.55),14,.24)
+	for i:int in 7:
+		var p:=v(0,.209+.035*cos(i),.38-.13*i)
+		var q:=p+v(0,.17+.054*cos(.72*i),-.134)
+		m.tube([p,p.lerp(q,.4),q],[.051,.031,.003],Color(t),7)
+		m.tri(p+v(0,0,-.154),p,q,Color(_shade(t,-.3)))
+	for side:int in [-1,1]:
+		for i:int in 6:
+			var p:=v(side*.151,.131,.288-.121*i)
+			m.oval(p,v(.061,.044,.092),_shade(c,.08+.1*(i%2)),7,3,v(.29,-.27*side,.4*side))
+	parts.body = [v(0,.574,0),m.finish()]
+	Mammal._length(m,[[-.153,.01,.082,.136],[-.034,.019,.183,.197],[.126,-.02,.191,.157],
+		[.223,-.049,.131,.093],[.345,-.08,.127,.066],[.401,-.08,.081,.048]],c,IVORY,12,.26)
+	for side:int in [-1,1]:
+		var p:=v(.135*side,.105,-.053)
+		var q:=p+v(side*.141,.136,-.24)
+		m.tube([p,p.lerp(q,.56)+Vector3.UP*.041,q],[.059,.039,.002],Color(ICE),8)
+		m.oval(v(.073*side,-.027,.34),v(.018,.011,.034),DARK,7,4)
+		for i in 3:
+			var rear:=v(.132*side,.048-.042*i,.075)
+			var tip:=v(side*(.352-.014*i),.125-.117*i,-.164)
+			m.rod(rear,tip,.038,.002,t)
+			m.tri(rear,tip,tip-v(side*.019,.112,0),Color(under))
+		m.tube([v(side*.142,-.076,.18),v(side*.131,-.098,.26),v(side*.104,-.101,.374)],[.003,.009,.004],Color(DARK),6)
+		m.rod(v(side*.108,-.096,.315),v(side*.091,-.176,.298),.019,.002,IVORY,6)
+	_eyes(m,.132,.036,.145,.048,t)
+	parts.head = [v(0,.142,.565),m.finish()]
+	for side:int in [-1,1]:
 		var suffix := "_l" if side<0 else "_r"
-		for front: bool in [true,false]:
-			var leg := Ink.new()
-			var thigh := girth*(.43 if front else .57)
-			var knee := v(0,-height*.44,(-.09 if front else .105))
-			var hock := v(0,-height*.71,(-.066 if front else -.113))
-			var ankle := v(0,-height+.083,0)
-			leg.rod(Vector3.ZERO,knee,thigh,thigh*.66,c)
-			leg.rod(knee,hock,thigh*.69,thigh*.46,c)
-			leg.rod(hock,ankle,thigh*.5,thigh*.43,under)
-			leg.oval(Vector3.ZERO,v(thigh,thigh*1.25,thigh),c,7,4)
-			leg.oval(ankle+v(0,0,.04),v(thigh*.86,.085,thigh*1.1),under,7,4)
-			parts[("arm" if front else "leg")+suffix] = [v(side*girth*.70,0,shoulder if front else -shoulder),leg.finish()]
-	var tail := Ink.new()
-	if rabbit or bear or deer:
-		tail.oval(v(0,.021,-.11),v(.105,.116,.14),IVORY if rabbit else under)
-	else:
-		tail.rod(Vector3.ZERO,v(0,-.138,-.32),.071,.148,c)
-		tail.rod(v(0,-.138,-.32),v(0,-.22,-.62),.148,.015,t)
-	parts.tail = [v(0,.061,-shoulder*1.18),tail.finish()]
+		for front:bool in [true,false]:
+			var knee:=v(.098*side,-.23,-.12 if front else .093)
+			var hock:=v(.096*side,-.413,.02 if front else -.102)
+			var foot:=v(.11*side,-.506,.03)
+			m.tube([v(0,.046,0),knee,hock,foot],[.127,.079,.051,.039],Color(c),9)
+			m.oval(foot,v(.074,.061,.099),under,8,4)
+			for i:int in [-1,0,1]:
+				m.rod(foot+v(i*.039,0,.049),foot+v(i*.076,-.053,.167),.028,.003,IVORY,6)
+			parts[("arm" if front else "leg")+suffix]=[v(side*.164,0,.314 if front else -.353),m.finish()]
+	Mammal._length(m,[[-.739,-.11,.007,.018],[-.47,-.17,.079,.086],[-.252,-.13,.089,.131],
+		[-.061,-.049,.116,.119],[.072,0,.101,.097]],c,_shade(c,.3),10,.23)
+	for side:int in [-1,1]:
+		m.tri(v(0,-.139,-.413),v(.251*side,-.024,-.779),v(0,-.11,-.731),Color(t))
+		m.rod(v(0,-.158,-.469),v(.251*side,-.024,-.779),.029,.002,ICE)
+	parts.tail=[v(0,.071,-.449),m.finish()]
 	return parts
 
 static func _gel(form:String,c:String,t:String) -> Dictionary:

@@ -30,7 +30,7 @@ func run() -> void:
 	host.add_child(survey)
 	survey.map_requested.connect(func() -> void: presses+=1)
 	await process_frame
-	session.begin(1,1927,1)
+	session.begin(1,1927,1,null,false) # Original street layout
 	var s := session.s
 	var before := var_to_bytes([s.visited,s.blocks,s.depleted,s.bag,s.xp,s.elapsed])
 	show_terrain()
@@ -117,7 +117,7 @@ func run() -> void:
 			expect(expected.distance_to(screen)<0.002,"orthographic overlay "+str([mode,d,screen,expected]))
 	survey.sync(session.s,session.world,"",Rect2(),true,false,false)
 	expect(not survey.visible,"hidden during other activity")
-	session.begin(2,42,1)
+	session.begin(2,42,1,null,false) # Original street layout
 	show_terrain("tavern")
 	expect(survey._heights.is_empty() and survey._goal==Vector2(-1,-5),"new record clears previous geometry")
 	host.queue_free()
@@ -139,7 +139,7 @@ func _open_map() -> void:
 		return
 	game.controls.master = 0.0
 	game.field.use_3d = true
-	game.session.begin(1,1927,1)
+	game.session.begin(1,1927,1,null,false) # Original street layout
 	game._activate()
 	game.set_physics_process(false)
 	for i: int in 5:

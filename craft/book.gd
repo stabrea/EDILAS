@@ -45,7 +45,9 @@ const RECIPES := {
 	"veil_cloak": {"station":"workbench", "cost":[["hide", 3], ["crystal", 3], ["essence", 3]], "chapter":4},
 	"garden_fork": {"station":"workbench", "cost":[["wood", 2], ["iron", 1]]},
 	"prospector_pick": {"station":"workbench", "cost":[["wood", 2], ["iron", 3], ["crystal", 1]]},
-	"waystone": {"station":"workbench", "cost":[["iron", 2], ["crystal", 2], ["essence", 1]], "chapter":2}
+	"waystone": {"station":"workbench", "cost":[["iron", 2], ["crystal", 2], ["essence", 1]], "chapter":2},
+	"mortar": {"station":"hand", "cost":[["stone", 1], ["herb", 1]]},
+	"fired_brick": {"station":"furnace", "cost":[["stone", 3], ["wood", 1]], "time":12, "count":42}
 }
 const MEALS := {
 	# name, buff role, instant HP, instant stamina, duration in active game seconds, bonus
@@ -73,6 +75,8 @@ const KIT := {
 	"veil_cloak":{"armor":3.0, "resistance":0.18, "speed":0.05}
 }
 const TOOLS := {
+	"mortar":"Crush stone and mix in plant fibre. Spread on a wall before laying bricks.",
+	"fired_brick":"One firing makes 42 bricks. Spread mortar on a wall, then lay twelve rows.",
 	"reed_fins":"Bind two wooden blades with herb fibre. Wear in Pack › Gear for faster swimming.",
 	"coil":"A coiled spring that holds a charge. Fit it to a crossbow or a gun.",
 	"star_metal":"An alloy that keeps a memory of the Void. Forge a scythe or paired blades.",
@@ -81,7 +85,7 @@ const TOOLS := {
 	"rune":"Bind at the arcane bench or carve a Resolve glyph at level 21.",
 	"sword_oil":"Apply to your kit for +3 damage for 180s.",
 	"garden_fork":"In your pack, harvest one extra item from each plot.",
-	"prospector_pick":"In your pack, gather one extra resource per node.",
+	"prospector_pick":"Carry a pick to extract one extra ore from each outcrop.",
 	"waystone":"In your pack, resist 10% of Corruption exposure.",
 	"poultice":"Use to recover 30 HP. Leaves food bonuses intact."
 }
@@ -102,13 +106,13 @@ const BLOCKS := {
 	"garden":[0, {"wood":2}, false, "Grow carrots, rosehips and herbs. Seeds come back."],
 	"lantern":[1, {"wood":1, "stone":1}, false, "Light a path or warm the hearth."],
 	"floor":[0, {"wood":1}, false, "Walkable boards beneath walls, furniture or a stove."],
-	"wall":[1, {"wood":2}, true, "Blocks passage and supports a roof."],
+	"wall":[1, {"wood":2}, true, "Supports a roof. Use the wall to lay bricks and paint."],
 	"door":[1, {"wood":3}, false, "A walk-through doorway that also carries a roof."],
 	"roof":[3, {"wood":2}, false, "Shelter. Span 3 tiles from a post or 7 from an iron beam."],
 	"bed":[1, {"wood":4, "hide":1}, true, "Sleep to dawn. Neighboring comforts prolong Sanctuary."],
 	"stove":[1, {"stone":4, "wood":2}, true, "Cook a meal to eat, give away or serve."],
 	"workbench":[1, {"wood":4}, true, "Make weapons, armor and tools."],
-	"furnace":[1, {"stone":6}, true, "Smelt ore into iron with wood fuel."],
+	"furnace":[1, {"stone":6}, true, "Smelt ore or fire a batch of bricks with wood fuel."],
 	"brew":[1, {"wood":4, "iron":1}, true, "Ferment fruit into ale and brew tonics."],
 	"loom":[1, {"wood":4,"herb":2}, true, "Weave herb fiber into cloth, cure hides for leather grips."],
 	"anvil":[1, {"stone":4,"iron":2}, true, "Temper weapon patterns and press sword oil."],

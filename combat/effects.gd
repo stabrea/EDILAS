@@ -14,6 +14,30 @@ static func add(s: State, style: String, p: Vector2, q: Vector2, hue: Color, tim
 	s.battle.fx.append({"style":style,"p":p,"q":q,"hue":hue,"time":time,
 		"life":time,"label":label,"radius":radius})
 
+# Capture the contact point before knockback. A lethal strike still leaves
+# a short trace when its victim is removed later in the same tick.
+static func contact(s: State, mob: Dictionary, thrust: Vector2, hue: Color, heavy: bool, crit: bool) -> void:
+	var point := s.pos+thrust
+	var axis := thrust.normalized()
+	if axis.is_zero_approx():
+		axis = s.battle.direction
+	var force := (1.40 if heavy else 1.0)*(1.15 if crit else 1.0)
+	if s.weapon in ["hammer","axe","shield"]:
+		force *= 1.16
+	elif s.weapon in ["claws","dagger","wand","throwing"]:
+		force *= .78
+	add(s,"spark",point,point,hue,.23)
+	var event: Dictionary = s.battle.fx.back()
+	event.merge({"axis":axis,"force":force,"species":mob.name,"kind":mob.kind,"titan":mob.titan})
+	if mob.hp>0:
+		# The pose reads age from the mob clock, independent of the FX cap.
+		mob.recoil = {"axis":axis,"force":force,"age":mob.age,"push":mob.p-point}
+
+static func injury(s: State, origin: Vector2) -> void:
+	# A sidestep or turn after a hit must not redirect the drops.
+	var axis := origin.direction_to(s.pos)
+	s.battle.injury = {"point":s.pos,"axis":-s.facing if axis.is_zero_approx() else axis}
+
 static func text(s: State, p: Vector2, label: String, hue: Color) -> void:
 	add(s, "text", p, p, hue, 0.63, label)
 

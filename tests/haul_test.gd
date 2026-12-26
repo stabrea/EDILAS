@@ -72,8 +72,11 @@ func run() -> void:
 	check(display._stock[0].position==peak,"paused arc frozen")
 	step(0.32)
 	check(display._stock[0].position.y<0.3 and display._painting,"lands with glint")
+	var contact:=display._stock[0].position
+	var size:=display._stock[0].scale.x
 	step(0.37)
-	check(display._stock[0].position.y>0.55,"pickup rises to pack")
+	var settled:=display._stock[0]
+	check(settled.visible and is_equal_approx(settled.position.x,contact.x) and is_equal_approx(settled.position.z,contact.z) and settled.position.y<=contact.y and settled.scale.x<size,"credited debris settles and fades at the impact site")
 	step(0.6)
 	check(display._items.is_empty() and display._used==0 and not display._painting,"pool released")
 	game.interact({"kind":"resource","id":"tree","p":TREE})

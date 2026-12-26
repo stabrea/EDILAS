@@ -24,6 +24,9 @@ var cells: Dictionary = {}
 var anchors: Array[Dictionary] = []
 var hostiles: Array[Vector2i] = []
 var start := Vector2(0,3)
+# Rebuilt with the floor. Both vectors point from a landing into its approach.
+var entry_passage := Vector2i.ZERO
+var stair_passage := Vector2i.ZERO
 var wall: Dictionary
 var region: int
 var _rng := RandomNumberGenerator.new()
@@ -37,10 +40,14 @@ func _init(s: State, include_alcoves: bool = true) -> void:
 	wall = _cell("wall", true, true)
 	if s.mode == "room":
 		_interior(s.place)
+		if s.place=="home" and s.flags.get("southbank",false):
+			cells[preload("res://journey/waterworks.gd").BASIN_CELL].solid=true
 	elif s.mode == "dungeon":
 		_rng.seed = (s.seed_value ^ (int(s.place.hash()) * 991) ^ (s.floor_no * 541)
 			^ (s.cycle * 577) ^ (int(s.flags.get("rift_tier", 1)) * 37 if s.place == "rift" else 0))
 		_dungeon(s)
+		if preload("res://world/mine_walk.gd").first(s):
+			preload("res://world/mine_walk.gd").add_path(self)
 
 func _cell(ground: String, solid: bool, safe: bool = false) -> Dictionary:
 	return {"region": region, "ground": ground, "object": "", "solid": solid, "protected": safe}
@@ -62,6 +69,17 @@ func _place(id: String, p: Vector2i, title: String, walkable: bool = false, kind
 
 func _interior(place: String) -> void:
 	if Crossings.STOPS.has(place):
+		if place in ["skyline","rainmarket"]:
+			for p:Vector2i in preload("res://pilgrimage3d/district_streets.gd").cells(place=="rainmarket"):
+				_floor(p,true,"road")
+		if place in ["moon_walk","starport"]:
+			# Sparse lunar floor. Only the expedition equipment and anchors
+			# need their own cells. The same default feeds collision and maps.
+			if place=="moon_walk":wall=_cell("stone",false,true)
+			var coast:=preload("res://world/stellar_shore.gd")
+			for y:int in range(-21,22):
+				for x:int in range(-21,22):
+					if coast.walkable(Vector2i(x,y),place=="moon_walk"):_floor(Vector2i(x,y),true)
 		for y in range(-4,5):
 			for x in range(-6,7):
 				_floor(Vector2i(x,y),true)
@@ -69,6 +87,21 @@ func _interior(place: String) -> void:
 		for i in Crossings.TARGETS.size():
 			var entry: Array = Crossings.STOPS[place][i]
 			_place(entry[0],Crossings.TARGETS[i],entry[1],false,"district")
+		if place=="skyline":
+			for x in range(-6,5):_floor(Vector2i(x,-6),true,"road")
+			for id:String in Crossings.Transit.STOPS:
+				var lane:int=Crossings.Transit.STOPS[id]
+				_floor(Vector2i(lane,-5),true,"road")
+				_place(id,Vector2i(lane,-6),"Ride tram",true,"district")
+		if place=="starport":
+			var berth:Array=Crossings.STOPS[place][Crossings.TARGETS.size()]
+			_place(berth[0],Vector2i(20,0),berth[1],true,"district")
+		if place=="moon_walk":
+			for i:int in Crossings.MoonWalk.SITES.size():
+				var point:Vector2i=Crossings.MoonWalk.SITES[i]
+				var site:Array=Crossings.STOPS[place][Crossings.TARGETS.size()+i]
+				_floor(point,true)
+				_place(site[0],point,site[1],true,"district")
 		return
 	for y: int in range(-5, 6):
 		for x: int in range(-7, 8):
@@ -166,6 +199,8 @@ func _dungeon(s: State) -> void:
 	_connect(branch)
 	var entry := _center(6)
 	start = Vector2(entry)
+	entry_passage = (_center(path[1])-entry).sign()
+	stair_passage = (_center(path[-2])-_center(path[-1])).sign()
 	_place("exit", entry + Vector2i(0,2), "Retreat to daylight", true)
 	_place("stairs", _center(path.back()), "Beyond the seal", true)
 	@warning_ignore("integer_division")

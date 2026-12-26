@@ -11,6 +11,7 @@ const Ward = preload("res://combat/sanctuary.gd")
 const FX = preload("res://combat/effects.gd")
 const Ally = preload("res://pilgrimage3d/ally.gd")
 const ARROWS := {KEY_LEFT:"left", KEY_RIGHT:"right", KEY_UP:"up", KEY_DOWN:"down"}
+const Relief = preload("res://multiplayer/lantern_relief.gd")
 const TETHER := 3.25
 const RANGE := 3.2
 const WINDUP := 0.28
@@ -27,6 +28,7 @@ var _keys := {}
 var _axis := Vector2.ZERO
 var _pad := -1
 var _shot := false
+var _await_cast_release := false
 var _mend := false
 var _tap := false
 var _heal := false
@@ -60,6 +62,7 @@ func steer(axis: Vector2, strike: bool, mend: bool) -> void:
 	_axis = axis.limit_length(1.0) if axis.is_finite() else Vector2.ZERO
 	_tap = _tap or (strike and not _shot)
 	_heal = _heal or (mend and not _mend)
+	if not strike:_await_cast_release=false
 	_shot = strike
 	_mend = mend
 
@@ -129,6 +132,7 @@ func release() -> void:
 	_pad = -1
 	_axis = Vector2.ZERO
 	_shot = false
+	_await_cast_release = false
 	_mend = false
 	_tap = false
 	_heal = false
@@ -178,6 +182,8 @@ func _recall(s: State) -> void:
 	var held_mend := remote_control and _mend
 	release()
 	_shot = held_cast
+	# Clearing the edge alone would still allow the hold-to-repeat path.
+	_await_cast_release = held_cast
 	_mend = held_mend
 	_room = _location(s)
 	pos = s.pos
@@ -260,6 +266,13 @@ func _try_mend(s: State) -> bool:
 		return true
 	return false
 
+func steer_direction(v: Vector2, field: Node2D) -> Vector2:
+	if not remote_control:
+		return field.direction(v.normalized())
+	# The guest sees a fixed relief. Invert its axes independently of the host.
+	var depth := v.y / Relief.SLOPE
+	return Vector2(v.x + depth, depth - v.x).normalized()
+
 func step(s: State, field: Node2D, dt: float) -> void:
 	if not enabled: return
 	if not s or s.get_instance_id()!=_owner or not field.use_3d:
@@ -282,7 +295,7 @@ func step(s: State, field: Node2D, dt: float) -> void:
 	if v.is_zero_approx() and _axis.length()>0.23: v = _axis
 	var start := pos
 	if not v.is_zero_approx():
-		facing = field.direction(v.normalized())
+		facing = steer_direction(v, field)
 		pos = Space.move_safe(s,pos,facing*4.6*dt*minf(v.length(),1.0),true)
 	if pos.distance_to(s.pos)>TETHER:
 		var pull := s.pos+(pos-s.pos).limit_length(TETHER)
@@ -296,7 +309,7 @@ func step(s: State, field: Node2D, dt: float) -> void:
 		if _wind==0: _strike(s)
 	elif _heal and _try_mend(s):
 		if _tap: cast_result.record(s.elapsed,Result.MENDING)
-	elif _tap or _shot or _keys.get(KEY_COMMA,false):
+	elif not _await_cast_release and (_tap or _shot or _keys.get(KEY_COMMA,false)):
 		if s.elapsed>=_cast_at: _attack(s)
 		elif _tap: cast_result.record(s.elapsed,Result.RECOVERING)
 	_tap = false

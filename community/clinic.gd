@@ -42,6 +42,18 @@ static func bonus(s: State,key: String) -> float:
 	if key!="stamina" or s.mode=="arena" or not s.flags.has(KEY) or not _active(s): return 0.0
 	return -2.0 if _sick(s,_data(s)) else 0.0
 
+# Sleeping after midnight advances only to 07:00 on the same date.
+# The injury clears on sleep too, without refreshing a paid shift or ward.
+static func rest(s: State) -> void:
+	if s.has_meta(CONTACT): s.remove_meta(CONTACT)
+	if not s.flags.has(KEY): return
+	var d := _data(s)
+	if d.is_empty() or not (_sick(s,d) or d.get("dressed",0)==s.day): return
+	d.sprain=0
+	d.reed=0
+	d.erase("dressed")
+	_save(s,d)
+
 static func fallen(s: State) -> void:
 	if not _active(s) or s.mode=="arena": return
 	var d := _data(s)
@@ -175,6 +187,7 @@ func act(s: State,id: String) -> String:
 	if station=="field" and verb=="wrap" and _sick(s,d):
 		if not _spend(s): return ""
 		if d.reed==s.day: d.ward=s.day
+		d.dressed=s.day # Optional visual record. Earlier saves have no dressing.
 		d.sprain=0
 		d.reed=0
 		s.notify("Dressing fitted. Your stamina returns at its usual pace.")

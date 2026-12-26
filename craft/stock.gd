@@ -3,6 +3,7 @@ extends RefCounted
 # Quantities belong to one canonical identity, including any quality suffix.
 # A dictionary may hold multiple stacks. Count occupied slots after all debits.
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const Gear = preload("res://craft/gear.gd")
 const CAPACITY := 36
 const CHEST := 27
@@ -92,7 +93,7 @@ static func change(items: Dictionary, cost: Dictionary, gain: Dictionary, capaci
 		items.assign(next)
 	return ""
 
-static func trade(s: State, cost: Dictionary, gain: Dictionary, gold_delta: int = 0) -> bool:
+static func trade(s: State, cost: Dictionary, gain: Dictionary, gold_delta: int = 0, returned: Variant = null) -> bool:
 	if gold_delta < -s.gold or gold_delta > 2147483647 - s.gold:
 		return false
 	if not change(s.bag, cost, gain, CAPACITY, false).is_empty():
@@ -101,6 +102,8 @@ static func trade(s: State, cost: Dictionary, gain: Dictionary, gold_delta: int 
 	if registry == null:
 		return false
 	change(s.bag, cost, gain, CAPACITY)
+	Food.debit(s.flags,cost)
+	Food.credit(s.flags,Food.receipt(s.day,{},gain) if returned==null else returned)
 	if not registry.is_empty():
 		s.craft.gear = registry
 	s.gold += gold_delta

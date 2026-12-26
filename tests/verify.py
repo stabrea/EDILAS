@@ -25,6 +25,12 @@ story/test story/test_opening story/reader_test story/marcus_save_test beyond/te
 cartography/test cartography/test_help cartography/test_swipe cartography/test_cache cartography/test_false_sites cartography/test_game depths/test depths/test_walk depths/test_ui
 audio/test audio/test_session title/test art/test actors/test bossart/test icons/test
 tests/play_window tests/stale_hint_test tests/dungeon_direction_test tests/mine_station_input_test tests/transfer_ui_test tests/shadow_chart_test tests/shadow_encounters_test tests/shadow_research_checkpoint_test tests/survey_compaction_test tests/survey_boundaries_test tests/gear_test tests/gear_production_test tests/gear_ui_test tests/inventory_categories_test tests/category_bar_test tests/inventory_filter_ui_test tests/gear_combat_test tests/gear_legacy_test tests/touch_mobile_test tests/touch_visibility_test tests/touch_build_undo_test tests/touch_game_test tests/input_guidance_test tests/shell_responsive_test tests/shell_glass_test tests/mark_hud_test tests/touch_safe_refresh_test tests/touch_compact_test tests/shell_compact_test tests/folio_compact_test tests/audio_sliders_test tests/folio_diagram_test tests/folio_swipe_test multiplayer/test_protocol multiplayer/test_relay_edges multiplayer/test_world_protocol multiplayer/test_render_gate sync/test_planner sync/test_clients sync/test_transfer sync/test_transfer_production sync/test_transfer_bytes sync/test_web_transfer sync/test_android_transfer_ui updater/test_release updater/test_checker updater/test_download updater/test_download_file updater/test_android_installer tests/updater_ui_test""".split()
+CASES += ["tests/crater_camera_test","tests/duel_motion_test","tests/npc_stride_test","tests/pilgrim_gait_test","tests/sky_depth_test","tests/street_mesh_test","tests/street_scale_test",
+          "tests/northgate_life_test","tests/rail_district_test","tests/planet_landscape_test","tests/hologram_test"]
+CASES += ["tests/"+area+"_test" for area in (
+    "skin_motion","cloth_motion","living_face","walk_capture","food_grip","wet_path","haven_shelter",
+    "smith_cycle","loft","daily_lives","stove_steam","persistent_boom","field_weight","morning_hud","haven_day")]
+CASES += ["tests/approach_alignment_test","tests/interior_path_alignment_test","tests/atlas_compass_test","tests/approach_guide_test"]
 SEEDS = (1927,-154,7744,3301,4050)
 CASES.append("updater/test_android_installer_mock")
 CASES.append("tests/updater_launch_test")
@@ -77,6 +83,38 @@ CASES += ["tests/guest_actions_test","tests/tavern_shift_test","tests/moon_walk_
 
 CASES += ["tests/joystick_isolation_test", "tests/onboarding_use_test",
           "tests/touch_priority_layout_test", "tests/objective_priority_test", "tests/well_beacon_test"]
+
+CASES += ["tests/firewood_test", "tests/wren_post_test", "tests/companion_scout_test",
+          "tests/lantern_coordination_test", "tests/transfer_choices_test", "tests/stream_pacing_test"]
+
+CASES += ["tests/valehart_anatomy_test", "tests/beast_anatomy_test", "tests/portrait_contour_test",
+          "tests/meal_material_test", "tests/coppice_test", "tests/camera_orbit_test", "tests/orbit_inputs_test"]
+
+CASES += ["tests/meal_continuity_test","tests/rail_horizon_test","tests/horizon_test",
+          "tests/well_haul_test","story/test_gate_memory"]
+
+CASES += ["tests/masonry_test","tests/northgate_test","tests/threshold_test","tests/follow_test"]
+
+CASES += ["tests/household_transfer_test","tests/pail_doorway_test","tests/forge_trade_test",
+          "tests/smith_tool_test","tests/wound_feedback_test","tests/beam_camera_test",
+          "tests/upright_resident_test","tests/first_light_test"]
+
+CASES += ["tests/continuous_house_test","tests/farm_light_test","tests/basin_continuity_test",
+          "tests/crossing_neighbors_test","tests/hand_layout_test","tests/hearth_touch_test",
+          "tests/hearth_pack_test","tests/hearth_pause_test"]
+
+CASES += ["tests/hearth_dialogue_test","tests/hearth_hud_test","tests/pail_mount_test",
+          "tests/combat_logic_test","tests/economy_logic_test","tests/lore_logic_test",
+          "tests/persistence_logic_test","tests/life_logic_test","tests/social_logic_test",
+          "tests/world_logic_test","tests/tram_walk_test","tests/payday_test",
+          "tests/weapon_appearance_test","tests/mine_slope_test","tests/mine_mouth_test"]
+
+CASES += ["tests/hoof_contact_test","tests/flock_cast_test","tests/gallery_stride_test"]
+
+CASES += ["tests/recovery_choice_test","tests/homeward_market_test","tests/time_cost_test",
+          "tests/armor_visual_test","tests/update_clarity_test","tests/freshness_test",
+          "tests/witness_test","tests/fight_coherence_test","tests/monster_gait_test",
+          "tests/harvest_logic_test","tests/irrigation_test"]
 
 def ignore(directory, names):
     return [name for name in names if name in IGNORED or (Path(directory)/name).is_symlink()

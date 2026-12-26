@@ -90,6 +90,10 @@ func run() -> void:
 				var side := -1 if held in ["tongs","flowers","satchel","book","mortar"] else 1
 				if held in ["spark","anvil","orb"]: continue
 				var handle: Vector3 = {"book":Vector3(-0.063,-0.041,0.008),"quill":Vector3(0,-0.09,0),"mortar":Vector3(-0.04,-0.055,0)}.get(held,Vector3.ZERO)
+				if held=="net" and role=="mending":side=-1
+				if held=="tankard":
+					side=-1
+					handle=Vector3(-0.157,0,0)
 				var d := grip(citizen,side,held,handle)
 				worst[held] = maxf(worst.get(held,0.0),d)
 		if is_instance_valid(eldric.work) and eldric.work.visible:

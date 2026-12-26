@@ -2,6 +2,7 @@ extends RefCounted
 ## Campaign state changes only through spatial interactions, confirmed choices and
 ## arena victories. The journal reconstructs text from durable discoveries.
 const State = preload("res://core/state.gd")
+const GateMemory = preload("res://story/gate_memory.gd")
 const Scenes = preload("res://story/scenes.gd")
 const Letters = preload("res://story/letters.gd")
 const Martha = preload("res://story/martha.gd")
@@ -121,6 +122,7 @@ func interact(s: State, id: String) -> String:
 				return _page("ember")
 		"well":
 			if not s.story.get("water", false):
+				if not s.story.get("ember",false): s.story.well_first = true
 				s.story.water = true
 				s.sound("mark")
 				return _page("water")
@@ -263,6 +265,8 @@ func _decision(s: State, choice: String) -> String:
 	return "page:verdict:" + choice
 
 func act(s: State, action: String) -> String:
+	if action.begins_with("rescue:"):
+		return GateMemory.choose(s,action)
 	if action.begins_with("care:"):
 		return Martha.deliver(s, action)
 	if action.begins_with("watch:"):
@@ -324,6 +328,8 @@ func _plate(s: State, page: String) -> String:
 	var branch := page.get_slice(":", 0)
 	match branch:
 		"intro": return "dawn"
+		"rescue": return "letter"
+		"water": return "well" if GateMemory.lit(s) else "well_first"
 		"renewal", "altar", "spirit": return "altar"
 		"arrival": return ["sacrifice", "grove", "forge", "harbor", "bone", "rift", "gate"][int(page.get_slice(":", 1))]
 		"betrayal": return "forge"
@@ -345,22 +351,31 @@ func _content(s: State, page: String) -> Dictionary:
 	match parts[0]:
 		"intro":
 			return _view("Marcus   •   At the gate", Scenes.INTRO, [
-				s.row("close", "Follow the warmth", "Find the farmhouse and check its hearth.", "lantern"),
-				s.row("go:story:journal", "Check the journal", "", "book"),
+				s.row("close", "Take the farmhouse key", "", "lantern"),
+				s.row("page:rescue", "Where did you find me?", "", "mark"),
 			], "marcus")
+		"rescue":
+			return GateMemory.rescue(s)
 		"ember":
-			return _view("The second place", "There's no fire, but the bricks are warm. You pull a coal from the ash. For one instant the room is full of steam and your grandmother is setting two blue bowls on the table. You remember her hands.\n\nA Spirit Ember clings to the golden Mark on your wrist. Beside the stove is a recipe for root stew. One carrot and one herb. In the margin, a note: “Ember. Water. Dust. Keep Haven’s ward alight.” Someone has drawn a well.", [
-				s.row("close", "Keep the ember", objective(s), "campfire"), s.row("page:leaf:0", "Read her first page", "", "book")
-			], "grandmother")
+			return _view("The second place",GateMemory.ember(s),[
+				s.row("close","Keep the ember",objective(s),"campfire"),
+				s.row("page:leaf:0","Read her first page","","book")
+			],"grandmother")
 		"water":
-			return _view("The standing stones", "Black water turns clear halfway up the shaft. An old woman's voice bubbles up with it. “Two hands, dear. We need every drop.”\n\nYou carry Purified Water in a skin marked with three circles. A folded page is caught in the rope.", [
-				s.row("close", "Stow the water", objective(s)), s.row("page:leaf:6", "Unfold the page")
+			return _view("The standing stones",GateMemory.water(s),[
+				s.row("close","Keep the flask",objective(s),"waystone"),
+				s.row("page:leaf:6","Unfold the page","","book")
 			])
 		"arrival":
 			var options := [s.row("close", "Take the road", objective(s), "map")]
 			if i == 0:
-				return _view("Thomas   •   The failing ward","Thomas lays a thorn on the table. A chip of paving stone still clings to its root.\n“Five floors down in the Old Mines. Bring Eldric the Crystal Dust. Take food.”",[
-					s.row("close","Set out for the mines",objective(s),"map"),
+				var scene := "Thomas lays a thorn on the table. “This grew through the schoolhouse floor. Your grandmother’s ward used to stop them at the wall.”"
+				if GateMemory.memory(s)!="":
+					scene = "“Those children you brought home? My grandchildren.” Thomas lays a thorn on the table. “I pulled this from their bedroom floor.”"
+				scene += "\n\n“Eldric needs Crystal Dust to anchor the ward. Five floors down in the Old Mines. Take food.”"
+				var onward := "Set out for the mines" if target(s)=="dungeon0" else "Help Haven"
+				return _view("Thomas   •   The failing ward",scene,[
+					s.row("close",onward,objective(s),"map"),
 					s.row("page:read:arrival:0","Ask about Grandmother","","book")],Scenes.FACES[0])
 			if i == 3 and not s.flags.get("faction", ""):
 				options = [s.row("page:harbor", "Hear the three crews"), s.row("close", "Decide later")]
@@ -378,7 +393,7 @@ func _content(s: State, page: String) -> Dictionary:
 		"altar":
 			return _altar(s)
 		"renewal":
-			return _view("The light beneath Haven", "You hear the little bell above your grandmother's door. Three figures in silhouette are arguing in front of a golden gate. Something on the other side has stopped to listen.\n\nThe walls light up. Far below, a stone door opens on the fifth floor of the mines. A field at the border stands upright and begins to walk.", [
+			return _view("The light beneath Haven", "You hear the little bell above your grandmother's door. Three figures in silhouette are arguing in front of a golden gate. Something on the other side has stopped to listen.\n\n" + GateMemory.light(s) + " Far below, a stone door opens on the fifth floor of the mines. A field at the border stands upright and begins to walk.", [
 				s.row("close", "Leave the altar", "The ward holds. Find the Harvest Horror at the border.")
 			], "eldric")
 		"wall":
@@ -462,7 +477,9 @@ func _content(s: State, page: String) -> Dictionary:
 			var source := page.trim_prefix("read:")
 			var entry := panel(s, source)
 			if source == "arrival:0":
-				entry.body = Scenes.arrival(s,0)
+				# Remember who the thorn endangered, including the optional
+				# grandchildren recognition, before Thomas's longer account.
+				entry.body += "\n\n" + Scenes.arrival(s,0)
 			entry.rows = [s.row("back", "Close the page")]
 			return entry
 	return Book.panel(s, page)
@@ -484,7 +501,7 @@ func _altar(s: State) -> Dictionary:
 	var guidance: String = [
 		"“Your grandmother kept the Corruption out for a generation. Now it’s your turn. Brush the Crystal Dust into the grooves. Follow the curve of her hand.”",
 		"“Pour the Purified Water. Watch how it finds every house. That's your street there, the last one on the left.”",
-		"“Spirit takes a memory. Something small. Something you could find your way home by. Once you give it, the dark will know you.”\n\nYou choose the sound of a spoon in a blue bowl.",
+		"“Spirit takes a memory. Something small. Something you could find your way home by. Once you give it, the dark will know you.”\n\n" + GateMemory.offering(s),
 	][n]
 	var command: String = ["Set Earth", "Pour Water", "Kindle Spirit"][n]
 	return _view("Eldric   •   Seal %d of 3" % (n + 1), guidance, [
@@ -528,6 +545,11 @@ func _journal(s: State) -> Dictionary:
 
 func _chronicle(s: State) -> Dictionary:
 	var options := [s.row("page:read:intro", "Marcus   •   At the gate")]
+	options.append(s.row("page:read:rescue","What you carried"))
+	if s.story.get("ember",false):
+		options.append(s.row("page:read:ember","The second place"))
+	if s.story.get("water",false):
+		options.append(s.row("page:read:water","The standing stones"))
 	for i: int in range(s.unlocked + 1):
 		if s.story.arrivals.has(i):
 			options.append(s.row("page:read:arrival:%d" % i, "%d   •   %s" % [i + 1, Scenes.TOWNS[i]]))

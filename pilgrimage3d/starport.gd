@@ -1,6 +1,7 @@
 extends Node3D
-## The star pier. One physical deck, three orbital stops. The far field rides
-## the orthographic camera, while the pier and instruments stay in world space.
+## One observatory, three orbits. At gameplay distance the planets keep
+## their bearings when the pilot turns. Only the stars follow translation.
+const Relief = preload("res://pilgrimage3d/stellar_relief.gd")
 const State = preload("res://core/state.gd")
 const Batch = preload("res://pilgrimage3d/arena_grounds_batch.gd")
 const NIGHT := Color("192536")
@@ -38,24 +39,31 @@ uniform vec2 lens;
 uniform vec3 globe : source_color;
 uniform vec2 lunette;
 uniform sampler2D sky_noise : filter_linear_mipmap, repeat_enable;
-varying vec2 sky;
-void vertex(){sky=VERTEX.xy;}
+uniform bool perspective;
+uniform mat3 celestial_frame;
+varying vec2 chart;
+void vertex(){chart=VERTEX.xy;}
 float h(vec2 k) {
 	vec3 a=fract(vec3(k.xyx)*vec3(0.1031,0.1030,0.0973));
 	a+=dot(a,a.yzx+33.33);
 	return fract((a.x+a.y)*a.z);
 }
 void fragment(){
-	vec2 uv=sky*vec2(0.46,0.86)+vec2(0.32,0.45);
+	vec3 ray = celestial_frame * (mat3(INV_VIEW_MATRIX) * -VIEW);
+	vec2 sky = chart;
+	if (perspective) {
+		sky=vec2(atan(ray.x,-ray.z),asin(clamp(ray.y,-1.0,1.0)));
+	}
+	vec2 uv=sky*vec2(3.0/6.283185,0.86)+vec2(0.32,0.45);
 	vec3 n=texture(sky_noise,uv).rgb;
-	float y=sky.y-sky.x*0.34-0.13+0.15*(n.r-0.5);
+	float y=sky.y-sin(sky.x)*0.34-0.13+0.15*(n.r-0.5);
 	float cloud=1.0-smoothstep(0.0,0.52,abs(y));
 	vec3 tone=vec3(0.012,0.027,0.078)+gas*(0.06+0.23*n.r);
 	tone+=cloud*mix(gas,vec3(0.13,0.54,0.72),n.g)*(n.r*0.62+n.b*0.42);
 	tone+=vec3(0.44,0.22,0.39)*exp(-abs(y+0.18)*15.0)*smoothstep(0.27,0.72,n.g);
 	tone*=0.35+0.65*smoothstep(0.08,0.7,n.r+n.b*0.45);
 	for (int i=0;i<2;i++) {
-		vec2 grid=sky*(i==0?36.0:75.0);
+		vec2 grid=sky*((i==0?226.0:471.0)/6.283185);
 		vec2 cell=floor(grid);
 		float rnd=h(cell);
 		vec2 d=fract(grid)-vec2(0.14+0.72*rnd,0.14+0.72*h(cell.yx+74.2));
@@ -69,11 +77,20 @@ void fragment(){
 	}
 	vec2 sun=sky-stellar;
 	float r=length(sun);
+	float ring_distance=length(sky-lens);
+	float satellite_distance=length(sky-lunette);
+	if (perspective) {
+		vec3 star=normalize(vec3(stellar,-1.18));
+		r=length(ray-star);
+		sun=ray.xy-star.xy;
+		ring_distance=length(ray-normalize(vec3(lens,-1.0)))*length(vec3(lens,-1.0));
+		satellite_distance=length(ray-normalize(vec3(lunette,-.90)))*length(vec3(lunette,-.90));
+	}
 	float aureole=0.46*exp(-r*7.0)+exp(-r*25.0)+0.34*exp(-abs(r-0.051)*170.);
-	aureole+=0.46*exp(-abs(sun.y)*160.0-abs(sun.x)*8.0);
+	aureole+=0.46*exp(-abs(sun.y)*160.0-abs(sun.x)*8.0)*(1.0-smoothstep(.37,.69,r));
 	tone+=vec3(1.0,0.56,0.22)*aureole;
-	tone+=globe*0.52*exp(-abs(length(sky-lens)-0.167)*38.0);
-	tone+=vec3(0.13,0.17,0.22)*exp(-abs(length(sky-lunette)-0.053)*88.0);
+	tone+=globe*0.52*exp(-abs(ring_distance-0.167)*38.0);
+	tone+=vec3(0.13,0.17,0.22)*exp(-abs(satellite_distance-0.053)*88.0);
 	ALBEDO=tone;
 }
 """
@@ -85,13 +102,15 @@ uniform vec3 hue : source_color;
 uniform int body=0;
 uniform float clock;
 uniform vec3 light_dir;
+varying vec3 globe_normal;
+void vertex(){globe_normal=NORMAL;}
 void fragment(){
-	vec3 n=normalize(NORMAL);
+	vec3 n=normalize(globe_normal);
 	vec2 point=vec2(atan(n.z,n.x)/6.283185+clock*0.003,asin(clamp(dot(n,vec3(-0.22,0.975,0.0)),-1.0,1.0))/3.14159);
 	vec3 texture_a=texture(sky_noise,point).rgb;
 	vec3 texture_b=texture(sky_noise,point*vec2(2.,4.)+vec2(0.0,texture_a.g*0.08)).rgb;
 	float terminator=dot(n,light_dir);
-	float edge=pow(1.0-clamp(n.z,0.0,1.0),3.);
+	float edge=pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),3.);
 	if(body==0){
 		float j=point.y+texture_a.r*0.022+texture_b.r*0.009;
 		float current=0.5+0.5*sin(j*88.+1.9*sin(j*41.));
@@ -116,6 +135,7 @@ static var _sky_tex: ImageTexture
 static var _firmament: Shader
 static var _weather: Shader
 var _orbit := Node3D.new()
+var _background := MeshInstance3D.new()
 var _sky := ShaderMaterial.new()
 var _bodies: Array[MeshInstance3D] = []
 var _paints: Array[ShaderMaterial] = []
@@ -193,21 +213,20 @@ func _heavens() -> void:
 	var clouds := _noise()
 	_sky.shader = _firmament
 	_sky.set_shader_parameter("sky_noise",clouds)
-	var background := MeshInstance3D.new()
+	var background := _background
 	background.name = "MilkyWay"
 	background.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var plane := QuadMesh.new()
 	plane.size = Vector2(6.0,1.9)
 	background.mesh = plane
 	background.material_override = _sky
-	background.position.z = -0.65
-	_orbit.add_child(background)
+	add_child(background)
 	for i: int in 3:
 		var globe := MeshInstance3D.new()
 		globe.name = ["RingedWorld","Satellite","Daystar"][i]
 		var shape := SphereMesh.new()
-		shape.radial_segments = 48 if i==0 else 28
-		shape.rings = 26 if i==0 else 16
+		shape.radial_segments = 40 if i==0 else 22
+		shape.rings = 20 if i==0 else 12
 		shape.radius = [0.167,0.053,0.042][i]
 		shape.height = shape.radius*2.0
 		var mat := ShaderMaterial.new()
@@ -250,51 +269,18 @@ func _ship() -> void:
 		child.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _floor(b: Batch) -> void:
-	b.box(Vector3(0,-.46,0),Vector3(13.04,.82,9.04),NIGHT)
-	for x: int in range(-6,7):
-		for z: int in range(-4,5):
-			var seam := Vector3(x,0,z)
-			var ink := Color("354765").lerp(Color("51778a"),0.25+0.23*cos(x*15.0+z*7.0))
-			if absi(x)==6 or absi(z)==4: ink = BLUE
-			if x==0: ink = Color("5c556a")
-			b.box(seam-Y*.025,Vector3(.985,.05,.985),ink)
-			if (x+z)%2==0:
-				var u := seam+Vector3(.38,.009,.38)
-				b.panel(u.x,u.z,.065,.065,u.y,BRASS)
-	for side: float in [-1.0,1.0]:
-		for lateral: bool in [true,false]:
-			var outward := (X if lateral else Z)*side
-			var along := Z if lateral else X
-			var span := (4 if lateral else 6)
-			var pos := outward*(6.46 if lateral else 4.46)
-			for height: float in [-.67,-.19,0.04]:
-				b.beam(pos+Y*height-along*(span+.5),pos+Y*height+along*(span+.5),.06,BRASS if height>=-.2 else BRONZE)
-			for k: int in range(-span,span+1):
-				if k==0 and side>0 and not lateral: continue
-				var start := pos+along*k
-				b.box(start-Y*.35,Vector3(.14,.95,.14),IRON)
-				b.box(start+Y*.1,Vector3(.20,.08,.20),BRASS)
-				if k%2==0:
-					b.glow(start+Y*.172,Vector3(.12,.085,.12),ICE)
-					if side < 0:
-						b.beam(start,start+Y*.53,.038,BRASS)
-						b.lit.ell(start+Y*.535,Vector3(.053,.09,.053),FLAME,Vector3.ZERO,6)
-					var shoe := start-outward*.23
-					b.beam(shoe-Y*.82,start+outward*.14-Y*.32,.075,BRONZE)
-				elif side < 0:
-					b.beam(start-along+Y*.37,start+along+Y*.37,.019,IRON)
-			for k: int in range(-span,span):
-				var edge := pos+along*k-Y*.29
-				b.lit.tube([edge+along*.12,edge+along*.88],[.021,.021],ICE,4)
-			# Three suspended light wells under each near face of the pier.
-			if side>0:
-				for port: int in [-1,0,1]:
-					var p: Vector3 = pos+along*port*(span-1.2)-outward*.29
-					b.tube(p-Y*1.27,p-Y*.76,.32,.57,BLUE,10)
-					b.tube(p-Y*1.32,p-Y*1.23,.36,.36,BRASS,10)
-					b.lit.tube([p-Y*1.38,p-Y*1.30],[.25,.32],ICE,10)
-					for flank: int in [-1,1]:
-						b.beam(p-Y*1.11+outward*.21,p-Y*.37+outward*.37+along*.73*flank,.064,BRONZE)
+	Relief.port(b)
+	# The same pair of brass chevrons marks the return seal on Lys.
+	var relay:=Vector3(0,.023,4)
+	b.ring(relay,.916,.09,BRONZE)
+	b.ring(relay+Y*.006,.904,.018,BRASS)
+	for j:int in 32:
+		var a:=X.rotated(Y,j*TAU/32)
+		var c:=X.rotated(Y,(j+.69)*TAU/32)
+		b.lit.quad(relay+a*.76,relay+c*.76,relay+c*.697,relay+a*.697,FLAME if j%4 else ICE)
+	for side:int in [-1,1]:
+		for i:int in 5:
+			b.glow(relay+X*side*.69+Z*(1.01+i*.42),Vector3(.06,.033,.18),FLAME)
 	# This inset brass rose echoes the Mark hanging over Haven.
 	b.tube(Vector3.ZERO,Y*.013,2.08,2.06,NIGHT,64)
 	for r: float in [.48,.62,1.19,1.74,1.83,2.11]:
@@ -397,10 +383,10 @@ func _instruments() -> void:
 		var radius := .48+i*.105
 		var basis := Basis.from_euler(Vector3(.8+.17*i,TAU*i/3,0))
 		var last := basis.x*radius
-		for k in range(1,41):
-			var radial := (basis.x*cos(TAU*k/40)+basis.z*sin(TAU*k/40))*radius
+		for k in range(1,33):
+			var radial := (basis.x*cos(TAU*k/32)+basis.z*sin(TAU*k/32))*radius
 			b.tube(last,radial,.019,.019,BRASS if i!=1 else IRON,5)
-			if k%10==0:
+			if k%8==0:
 				b.lit.ell(radial,Vector3.ONE*.053,ICE if i<2 else FLAME,Vector3.ZERO,6)
 			last = radial
 	b.commit(_dish)
@@ -440,13 +426,22 @@ func sync(s: State,reduced: bool) -> void:
 	var t := 0.0 if reduced else s.elapsed
 	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null as Camera3D
 	var aspect := 16.0/9.0
+	var perspective := false
 	if is_instance_valid(cam):
 		var screen := cam.get_viewport().get_visible_rect().size
 		aspect = clampf(screen.x/maxf(1,screen.y),.94,3.0)
-		# The backdrop and objects sit behind the complete playfield even
-		# when the camera follows a pilgrim to the far end of the pier.
-		_orbit.global_transform = Transform3D(cam.global_basis.scaled(Vector3.ONE*cam.size),cam.global_position-cam.global_basis.z*56.0)
-	var width := clampf(aspect/1.78,.55,1.36)
+		perspective=cam.projection==Camera3D.PROJECTION_PERSPECTIVE
+		# At 60 units the planets clear the entire wheel, including a view
+		# across both docks. The star field stays just inside the far plane.
+		var frame:=Basis(X,-.24) if perspective else cam.global_basis
+		var span:=60.0 if perspective else cam.size
+		var depth:=cam.far-.8
+		var field:=2.0*depth*tan(deg_to_rad(cam.fov)*.5) if perspective else cam.size
+		_background.global_transform=Transform3D(cam.global_basis.scaled(Vector3.ONE*field),cam.global_position-cam.global_basis.z*depth)
+		_orbit.global_transform=Transform3D(frame.scaled(Vector3.ONE*span),cam.global_position-frame.z*60.0)
+		_sky.set_shader_parameter("perspective",perspective)
+		_sky.set_shader_parameter("celestial_frame",frame.transposed())
+	var width := 1.0 if perspective else clampf(aspect/1.78,.55,1.36)
 	var side := -1.0 if stop==1 else 1.0
 	# Lys looks back towards the homeland. Orison has a low amber sun.
 	var sun := Vector2(-.414*width*side,.312 if stop!=2 else .245)
@@ -466,7 +461,7 @@ func sync(s: State,reduced: bool) -> void:
 		_sky.set_shader_parameter("lunette",moon)
 		_bodies[0].position = Vector3(giant.x,giant.y,0)
 		_bodies[1].position = Vector3(moon.x,moon.y,.1)
-		_bodies[2].position = Vector3(sun.x,sun.y,-.32)
+		_bodies[2].position = Vector3(sun.x,sun.y,-.18)
 		_bands.position = _bodies[0].position
 		_bands.basis = Basis(Vector3.BACK,.235*side)*Basis(X,.265)
 		_paints[0].set_shader_parameter("light_dir",Vector3(-.9*side,.25,.18).normalized())
@@ -482,15 +477,12 @@ func sync(s: State,reduced: bool) -> void:
 	var pass_time := 0.36 if reduced else fposmod(t*0.093+.19,1.0)
 	var direction := -1.0 if stop==2 else 1.0
 	var edge := aspect*.5+.22
-	_visitor.position = Vector3((pass_time*2.0-1.0)*edge*direction,.297+.072*sin(1.75*PI*pass_time+1.0),.4)
+	_visitor.position = Vector3((pass_time*2.0-1.0)*edge*direction,.297+.072*sin(1.75*PI*pass_time+1.0),.12)
 	_visitor.basis = (Basis(Vector3.BACK,cos(pass_time*TAU)*.29)*Basis(X,.54+.18*cos(pass_time*TAU))*Basis(Y,PI if direction<0 else 0.0)).scaled(Vector3.ONE*.041)
 	_rescue(s,t,reduced,width)
 	# A low plinth remains visible where a tall instrument would mask the hero.
 	for station in _panels:
-		var offset := Vector2(station.position.x,station.position.z)-s.pos
-		var front := (offset.x+offset.y)*.7071
-		var crossing := absf(offset.x-offset.y)*.7071
-		station.visible = not (front>0.16 and front<2.67 and crossing<.66)
+		station.visible=not Relief.shadowed(station.position,s.pos,cam)
 
 # A winged postal cutter, one batch per view. The stern lights and the
 # receiver agree even when movement is disabled. No timer gates the puzzle.
@@ -539,7 +531,7 @@ func _rescue(s:State,t:float,reduced:bool,width:float) -> void:
 	var rate:=2.0 if mark==1 else 3.0 if mark==2 else 6.0
 	var beat:=fposmod(t,rate)
 	var pulse:=0.0 if reduced or saved else 1.0-smoothstep(0.0,.46,beat)
-	_tern.position=Vector3((side*.231+drift)*width,.348+.036*cos(path),.317)
+	_tern.position=Vector3((side*.231+drift)*width,.348+.036*cos(path),.11)
 	_tern.rotation=Vector3(.41*sin(path),PI if side<0 else 0.0,.22*cos(path))
 	_tern.scale=Vector3.ONE*(.046+.010*pulse)
 	if not saved:_beacon.light_energy+=pulse*1.14

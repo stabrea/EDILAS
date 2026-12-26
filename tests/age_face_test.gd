@@ -35,7 +35,7 @@ func age_and_poses(actor:Body)->void:
 			expect(mesh!=middle and middle!=old and colors!=aged,"birthday changes face shading")
 			expect(look==before and actor._appearance==before,"saved color unchanged")
 			expect(coat==actor._body.get_node("Tunic").mesh,"body retained")
-			expect(head.get_blend_shape_count()==2,"two expressions on same head")
+			expect(head.get_blend_shape_count()==6,"blink, smile, gaze axes, jaw and brow on same head")
 			actor.set_years(95)
 			expect(head.mesh==old,"bounded age mesh")
 			actor.pose(3.64,0,"idle",0)

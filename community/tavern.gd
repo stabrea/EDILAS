@@ -2,7 +2,9 @@ extends RefCounted
 
 ## A dish has one owner. Moving food onto the slate transfers it from the
 ## pack to the inn. Unsold stock stays there until served or reclaimed.
+const Firewood = preload("res://community/firewood.gd")
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const TableTalk = preload("res://community/table_talk.gd")
 const Notes = preload("res://community/guestbook.gd")
 const Market = preload("res://community/market.gd")
@@ -168,12 +170,14 @@ static func _next_table(inn: Dictionary) -> void:
 
 static func _ambience(s: State) -> int:
 	var decor: Dictionary = {}
+	# Outdoor decorations belong to the actual inn in this record.
+	var door:=Vector2(preload("res://world/southbank.gd").PLOTS.tavern) if s.flags.get("southbank",false) else Vector2(-1,-5)
 	for tile: Vector2i in s.blocks:
-		if Vector2(tile).distance_to(Vector2(-1, -5)) <= 16.0:
+		if Vector2(tile).distance_squared_to(door) <= 256.:
 			for block: String in s.blocks[tile]:
 				if block in ["lantern","campfire","stove","brew","table"]:
 					decor[block] = true
-	return 3 * (decor.size() + int(Notes.invited(s.social.inn,"nell"))) + int(s.social.inn.get("pennants",{}).size())
+	return 3 * (int(Firewood.warm(s)) + decor.size() + int(Notes.invited(s.social.inn,"nell"))) + int(s.social.inn.get("pennants",{}).size())
 
 static func _price(inn: Dictionary, id: String) -> int:
 	var value: float = Market.value(id) * MULT[inn.rate]
@@ -289,6 +293,11 @@ static func panel(s: State, page: String) -> Dictionary:
 				body += "\nLast call. New guests tomorrow."
 			if inn.dirty > 0:
 				rows.append(_row(s,"wash","Wash up","Clear %d dirty plates" % inn.dirty))
+		if inn.table<0 and Firewood.waiting(s) and (s.near("bar") or s.near("harold")):
+			if Firewood.age(s)>=Firewood.arrival(s):
+				rows.push_front(s.row("bar:%d:broth:%d"%[inn.rev,Firewood.ticket(s).day],"Collect your stew","For the wood you sent with Rowan","stew"))
+			else:
+				rows.append(s.row("close","Wait for Rowan","Close the menu to let him finish the walk.","wood"))
 		var total := 0
 		for count: int in inn.stock.values():
 			total += count
@@ -310,6 +319,7 @@ static func panel(s: State, page: String) -> Dictionary:
 	return {"title":title,"body":body,"rows":rows, "portrait":"harold"}
 
 static func _remove(inn: Dictionary, item: String) -> void:
+	Food.debit(inn,{item:1})
 	inn.stock[item] -= 1
 	if inn.stock[item] == 0:
 		inn.stock.erase(item)
@@ -372,6 +382,9 @@ static func act(s: State, p: PackedStringArray) -> String:
 		return ""
 	var route := ""
 	match cmd:
+		"broth":
+			if not Firewood.collect(s,item):return ""
+			route="close"
 		"supper", "travel":
 			var base := item.get_slice("@",0)
 			var choices: Dictionary = inn.get("regional_meals",{})
@@ -397,15 +410,17 @@ static func act(s: State, p: PackedStringArray) -> String:
 			if not inn.stock.has(item) and inn.stock.size() >= 10:
 				s.notify("The ten lines on the slate are full.")
 				return ""
+			var listed := Food.receipt(s.day,s.flags,{item:1})
 			if not s.trade({item:1}, {}):
 				return ""
+			Food.credit(inn,listed)
 			inn.stock[item] = int(inn.stock.get(item, 0)) + 1
 			s.notify(Market.title(item) + " added to the slate.")
 			route = "back"
 		"take":
 			if not inn.stock.has(item):
 				return ""
-			if not s.trade({}, {item:1}):
+			if not preload("res://craft/stock.gd").trade(s,{},{item:1},0,Food.receipt(s.day,inn,{item:1})):
 				s.notify("Make room in your pack first.")
 				return ""
 			_remove(inn,item)

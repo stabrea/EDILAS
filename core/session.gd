@@ -15,6 +15,7 @@ const Ecology = preload("res://journey/ecology.gd")
 const Beyond = preload("res://beyond/beyond.gd")
 const Body = preload("res://combat/space.gd")
 const Kitchen = preload("res://kitchen/kitchen.gd")
+const HavenDay=preload("res://journey/haven_day.gd")
 const Nutrition = preload("res://journey/nutrition.gd")
 const Mines = preload("res://depths/mines.gd")
 const Covenant = preload("res://story/covenant.gd")
@@ -23,6 +24,7 @@ const Clinic = preload("res://community/clinic.gd")
 const Bath = preload("res://journey/bath.gd")
 const Watch = preload("res://journey/contact.gd")
 const Party = preload("res://community/party.gd")
+const Coppice = preload("res://community/coppice.gd")
 const Orchard = preload("res://journey/orchard.gd")
 const Wilds = preload("res://journey/wilds.gd")
 const Paddock = preload("res://community/stable.gd")
@@ -58,6 +60,7 @@ var _seen_cell := Vector2i.MAX
 
 func _init() -> void:
 	modules.merge({"water":water,"stable":stable,"family":household,"pantry":pantry,"covenant":covenant})
+	modules["street"] = preload("res://community/northgate.gd").new()
 	modules["school"] = preload("res://community/school.gd").new()
 	modules["science"] = preload("res://community/science.gd").new()
 	modules["expedition"] = Crossings.new()
@@ -66,10 +69,13 @@ func _init() -> void:
 	modules["party"] = party
 	modules["posts"] = preload("res://community/relay_board.gd").new()
 
-func begin(slot: int, world_seed: int, difficulty: int, previous: State = null) -> void:
+func begin(slot: int, world_seed: int, difficulty: int, previous: State = null, southbank: bool = true) -> void:
 	s = State.new()
 	# New journeys opt in; pre-variant saves keep their original shrine rules.
 	s.flags["mine_ruleset"] = 1
+	s.flags["northgate"] = true
+	s.flags["northgate_life"] = true
+	if southbank:s.flags["southbank"] = true
 	s.flags["world_generation"] = World.Terrain.DISTRICTS
 	s.seed_value = world_seed
 	s.slot = slot
@@ -108,6 +114,7 @@ func restore(saved: State) -> void:
 	mines.start(s)
 	_bind()
 	world.configure(s)
+	water.clear_stand_on_restore(s)
 	if s.mode == "shadow_field" and not Body.fits(s,s.pos):
 		s.pos = safe_point(s.pos)
 	eco.bind(world)
@@ -119,6 +126,7 @@ func _bind() -> void:
 	s.block_fn = blocked
 	s.tile_fn = world.tile
 	s.near_fn = near
+	s.locate_fn = world.lookup
 	s.mod_fn = bonus
 
 func bonus(state: State, key: String) -> float:
@@ -131,6 +139,7 @@ func _reset_cache() -> void:
 	_encounters.clear()
 
 func blocked(p: Vector2i) -> bool:
+	if s.mode=="room" and s.place=="skyline" and Crossings.Transit.blocked(s,p):return true
 	var tile: Dictionary = world.tile(p)
 	if s.mode == "field":
 		if int(tile.region) > s.unlocked:
@@ -166,7 +175,7 @@ func _chart() -> void:
 	var p := Vector2i(s.pos.round())
 	if s.mode == "field":
 		var site := world.tile(p)
-		if site.has("landmark_id") and site.landmark_id not in visited:
+		if site.has("landmark_id") and not visited.get(site.landmark_id,false):
 			visited[site.landmark_id] = true
 			s.notify("Discovered  ·  " + str(site.landmark))
 			s.sound("quest")
@@ -177,7 +186,7 @@ func _chart() -> void:
 			for y in range(-1, 2):
 				visited[coarse + Vector2i(x,y)] = true
 	for a: Dictionary in world.anchors:
-		if a.region > s.unlocked or a.id in visited:
+		if a.region > s.unlocked or visited.get(a.id,false):
 			continue
 		if s.pos.distance_squared_to(Vector2(a.p)) > 8.5:
 			continue
@@ -194,11 +203,28 @@ func step(delta: float, command: Dictionary) -> String:
 			return _resolve_match(result)
 		return ""
 	s.elapsed += delta
-	s.clock += delta
+	preload("res://community/forge_trade.gd").tick(s,delta)
+	# A player who chooses a leisurely morning has three real seconds
+	# per game minute until noon. Combat, walking and hunger use real time.
+	if HavenDay.locked(s):
+		HavenDay.idle_hands(s)
+		command={"move":Vector2.ZERO}
+		if HavenDay.elapsed(s,"stir_start")<.5:
+			s.pos=Body.move_safe(s,s.pos,s.pos.move_toward(HavenDay.RANGE_TOP,1.84*delta)-s.pos)
+	var local_morning:bool=HavenDay.active(s) and s.minute<720 and s.region==0 and (
+		s.mode=="field" or (s.mode=="room" and s.place in ["home","tavern","shop"]))
+	var workshop_time := delta
+	s.clock += delta/3. if local_morning else delta
 	if s.clock >= 1.0:
 		var minutes := floori(s.clock)
 		s.clock -= minutes
-		advance(minutes)
+		if s.minute + minutes >= 1440:
+			# Finish work due on the last frame of the day before food ages.
+			_advance_clock(minutes, workshop_time)
+			workshop_time = 0.0
+		else:
+			advance(minutes)
+	var riding:=Crossings.Transit.advance(s,delta)
 	var cell := Vector2i(s.pos.round())
 	if cell != _tile_at:
 		_tile_at = cell
@@ -206,10 +232,12 @@ func step(delta: float, command: Dictionary) -> String:
 			s.region = world.tile(cell).region
 			_chart()
 		_encounters = world.combat_spawns(cell)
-	combat.tick(s, delta, _encounters, command)
+	combat.tick(s,delta,_encounters,{"move":Vector2.ZERO} if riding else command)
+	if riding and not Crossings.Transit.moving(s):checkpoint.emit()
 	party.tick(s,delta)
 	preload("res://community/refuges.gd").tick(s, delta)
-	craft.tick(s, delta)
+	if workshop_time > 0.0:
+		craft.tick(s, workshop_time)
 	Nutrition.tick(s, delta)
 	eco.tick(s, delta)
 	Wilds.tick(s,delta)
@@ -223,10 +251,32 @@ func step(delta: float, command: Dictionary) -> String:
 		return fall()
 	return ""
 
+# Live frames already tick the workshop and hunger using real seconds.
+# Advancing just the calendar (including scripted dates) adds no exertion.
 func advance(minutes: int) -> void:
-	s.minute += minutes
-	while s.minute >= 1440:
-		s.minute -= 1440
+	_advance_clock(minutes, 0.0)
+
+# A skipped trip or shift has a duration even when it starts from a menu.
+# Never advance s.elapsed here. Combat and animation still use live frames.
+func spend_time(minutes: int, working: bool = false) -> void:
+	if minutes <= 0:
+		return
+	_advance_clock(minutes, float(minutes))
+	Nutrition.spend_time(s, minutes, working)
+
+func _advance_clock(minutes: int, workshop_time: float) -> void:
+	if minutes < 0:
+		return
+	var destination := s.minute + minutes
+	while destination >= 1440:
+		destination -= 1440
+		# Only the portion on or before midnight belongs to the old date.
+		# s.clock is the fraction at arrival, zero for a wake-up at 07:00.
+		if workshop_time > 0.0:
+			var after_midnight := minf(workshop_time, float(destination) + s.clock)
+			craft.tick(s, workshop_time - after_midnight)
+			workshop_time = after_midnight
+		s.minute = 0
 		s.day += 1
 		eco.day(s)
 		craft.day(s)
@@ -235,19 +285,38 @@ func advance(minutes: int) -> void:
 		household.day(s)
 		Paddock.day(s)
 		mark.day(s)
+	s.minute = destination
+	if workshop_time > 0.0:
+		craft.tick(s, workshop_time)
 	world.schedule(s)
 	story.whispers(s)
 
-func rest() -> void:
-	advance(1440 - s.minute + 420 if s.minute >= 420 else 420 - s.minute)
+func rest(leisure:bool=false) -> void:
+	var morning:bool=leisure and s.mode=="room" and s.place=="home" and s.flags.get("southbank",false)==true and s.near("bed")
+	var slept := HavenDay.sleep_duration(s)
+	var recovery := minf(1.0, slept / HavenDay.FULL_REST)
+	s.clock = 0.0
+	_advance_clock(HavenDay.minutes_to_bell(s), slept)
+	# A short nap gives the same relief as ordinary shelter. Preserve the
+	# dawn clinic reset without granting a full heal or fresh hearth buff.
+	var exposure := s.exposure
+	var nerve := float(s.flags.eco.get("nerve",100.0))
 	eco.rest(s)
-	craft.rest(s)
-	Nutrition.rest(s)
+	s.exposure = maxf(0.0, exposure - slept * 10.0)
+	s.flags.eco.nerve = minf(100.0, nerve + slept * 4.0)
+	if recovery >= 1.0:
+		craft.rest(s)
+	Nutrition.rest(s, recovery)
+	Clinic.rest(s)
 	beyond.slept(s)
-	s.hp = s.max_hp
-	s.stamina = s.max_stamina
+	s.hp = lerpf(s.hp, s.max_hp, recovery)
+	s.stamina = minf(s.max_stamina, s.stamina + 22.0 * slept)
+	if morning:HavenDay.wake(s)
 	s.sound("sleep")
-	s.notify("Dawn  ·  Day %d. You woke fully rested." % s.day)
+	if recovery >= 1.0:
+		s.notify("Dawn  ·  Day %d. You woke fully rested." % s.day)
+	else:
+		s.notify("Dawn  ·  Day %d. Short rest. Sleep six hours for full recovery." % s.day)
 	checkpoint.emit()
 
 func fall() -> String:
@@ -274,7 +343,10 @@ func move_to(mode: String, id: String, region: int, floor_no: int = 1, at: Vecto
 	s.pos = world.spawn() if not at.is_finite() else at
 	if not Body.fits(s, s.pos, mode == "field"):
 		s.pos = safe_point(s.pos)
-	s.facing = Vector2(1,0)
+	s.facing = Vector2.UP if mode in ["room","dungeon"] else Vector2.RIGHT
+	if mode=="dungeon" and not at.is_finite():
+		var opening:=preload("res://world/dungeon_axis.gd").spawn_direction(world.interior)
+		if opening!=Vector2i.ZERO:s.facing=Vector2(opening)
 	_reset_cache()
 	combat.enter(s)
 	s.sound("door" if mode == "room" else "travel")
@@ -311,14 +383,14 @@ func cross(id: String) -> bool:
 		return false
 	s.travel.outside=s.pos
 	s.travel.origin=s.region
-	advance(20)
+	spend_time(20)
 	move_to("room",id,0)
 	s.visited["crossing_"+id]=true
 	checkpoint.emit()
 	return true
 
 func land_on_lys() -> bool:
-	if not s or s.mode!="room" or s.place!="starport" or s.hp<=0 or not s.near("shuttle"):
+	if not s or s.mode!="room" or s.place!="starport" or s.hp<=0 or not (s.near("shuttle") or s.near("outer_shuttle")):
 		return false
 	if Watch.active(s) or s.flags.get("sky_destination",0)!=1:
 		return false
@@ -343,7 +415,10 @@ func enter(id: String) -> void:
 	s.travel["origin"] = s.region
 	var mode := "room" if a.kind == "room" else "dungeon"
 	var floor_no := int(s.travel.get("floor:" + id, 1))
-	move_to(mode, id, a.region, floor_no)
+	if a.get("full_size",false):
+		move_to(mode,id,a.region,floor_no,Vector2(0,5.10))
+	else:
+		move_to(mode,id,a.region,floor_no)
 	checkpoint.emit()
 
 func descend(n: int) -> void:
@@ -371,6 +446,8 @@ func leave() -> void:
 		return
 	if s.mode == "field" or s.mode == "arena":
 		return
+	if HavenDay.at_home(s):
+		s.flags.put_on=true
 	beyond.retreat(s)
 	move_to("field", "", s.travel.get("origin",0), 1, s.travel.get("outside", Vector2.ZERO))
 	checkpoint.emit()
@@ -382,15 +459,16 @@ func go_home() -> void:
 
 func warp(id: String) -> void:
 	var a: Dictionary = world.lookup(id)
-	if s.mode != "field" or not s.visited.has(id) or a.is_empty() or a.kind != "town" or a.region > s.unlocked or s.battle.get("aggro", false):
+	if s.mode != "field" or not s.visited.get(id,false) or a.is_empty() or a.kind != "town" or a.region > s.unlocked or s.battle.get("aggro", false):
 		s.notify("Discover a town and get clear of combat to travel.")
 		return
-	advance(30)
+	spend_time(30)
 	move_to("field", "", a.region, 1, Vector2(a.p) + Vector2(0,2))
 	_chart()
 	checkpoint.emit()
 
 func fight(id: String, rematch: bool = false) -> void:
+	if rematch and id=="marcus" and Community.Voices.resting(s,id):return
 	preload("res://journey/stance.gd").reset(s)
 	if s.mode == "arena":
 		return
@@ -494,6 +572,10 @@ func treasure() -> void:
 	s.notify(("Cache  ·  %d crystal, 2 herbs, a poultice and 15 gold" % (s.region+1)) + MineSupplies.note(s))
 
 func interact(a: Dictionary) -> String:
+	if HavenDay.locked(s):return ""
+	if a.get("kind","")=="day":
+		if HavenDay.use(s,a):checkpoint.emit()
+		return ""
 	if Watch.in_reach(s) and Watch.interact(s):
 		checkpoint.emit()
 		return ""
@@ -502,8 +584,14 @@ func interact(a: Dictionary) -> String:
 		return ""
 	var id: String = a.id
 	var kind: String = a.kind
+	if world.atlas.northgate and (World.Terrain.MarketLane.merchant(id)>=0 or World.Terrain.MarketLane.resident(id)>=0):
+		if s.mode=="field" and near(id) and world.lookup(id)==a:
+			return "go:street:"+id
+		return ""
 	if kind=="district":
 		return Crossings.station(s,id)
+	if kind=="stump" and id=="coppice":
+		return Coppice.route(s,a.p)
 	if kind=="fruit" and id=="apple":
 		return Orchard.pluck(s,a.p)
 	if kind=="stable" and Paddock.near_yard(s):
@@ -540,7 +628,12 @@ func interact(a: Dictionary) -> String:
 			back_room()
 			return ""
 		"well": return "go:water:well" if s.story.get("water",false) else ""
-		"ledger": return mines.inspect(s,a)
+		"ledger":
+			var count:int=s.flags.get("depths",{}).get("found",{}).size()
+			var entry:=mines.inspect(s,a)
+			# Save the new fragment, XP and any resulting witness together.
+			if s.flags.get("depths",{}).get("found",{}).size()>count:checkpoint.emit()
+			return entry
 		"npc": return social.talk(s,id)
 		"room": enter(id)
 		"dungeon", "shadow", "rift":
@@ -569,6 +662,7 @@ func candidates() -> Array[Dictionary]:
 	for a: Dictionary in world.anchors:
 		if a.kind == "npc" and (a.id == s.companion or a.id == Party.second_id(s)):
 			continue
+		if s.mode=="room" and s.place=="skyline" and not Crossings.Transit.applies(s,a.id):continue
 		if s.pos.distance_squared_to(Vector2(a.p)) <= SAFETY * SAFETY:
 			targets.append(a)
 	var here := Vector2i(s.pos.round())
@@ -584,6 +678,8 @@ func candidates() -> Array[Dictionary]:
 						id = part
 				targets.append({"id":id, "kind":"block", "p":p, "name":id.capitalize()})
 			var item: String = world.tile(p).object
+			if item=="tree" and eco.depleted(s,p) and Coppice.can_tend(s,p):
+				targets.append({"id":"coppice","kind":"stump","p":p,"name":"Tend stump"})
 			if ITEMS.has(item) and not eco.depleted(s,p):
 				if item=="tree" and Orchard.ripe(s,p):
 					targets.append({"id":"apple","kind":"fruit","p":p,"name":"Pick apples"})
@@ -594,6 +690,8 @@ func candidates() -> Array[Dictionary]:
 		var preferred := _objective_index(targets)
 		if preferred > 0:
 			targets.push_front(targets.pop_at(preferred))
+	var morning:=HavenDay.task(s)
+	if not morning.is_empty():targets.push_front(morning)
 	return targets
 
 func _objective_index(targets: Array[Dictionary]) -> int:

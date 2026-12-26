@@ -1,5 +1,6 @@
 extends RefCounted
-## One indexed surface per rigid joint. Paint and relief are baked once, never per frame.
+## One indexed surface per mesh. Paint and relief are baked once, never per frame.
+var sleepwear := false
 var skin := Color("bc7750")
 var hair := Color("392729")
 var base := Color("30435d")
@@ -18,6 +19,7 @@ static var _pigment: StandardMaterial3D
 # buckle and its straps can share one draw even when the hand turns in light.
 const WOOL := Vector2(0.91,0.0)
 const HIDE := Vector2(0.64,0.0)
+const MAIL := Vector2(0.47,0.61)
 const IRON := Vector2(0.38,0.73)
 const BRASS := Vector2(0.29,0.82)
 const HONED := Vector2(0.21,0.95)
@@ -68,7 +70,7 @@ func quad(a: Vector3,b: Vector3,c: Vector3,d: Vector3,color: Color) -> void:
 	_face(i,i+1,i+2)
 	_face(i,i+2,i+3)
 
-func loft(rings: Array, color: Color, segments: int = 12) -> void:
+func loft(rings: Array, color: Color, segments: int = 12, cap: bool = true) -> void:
 	var centers: Array[Vector3] = []
 	var radial: Array[Vector3] = []
 	var lateral: Array[Vector3] = []
@@ -76,7 +78,7 @@ func loft(rings: Array, color: Color, segments: int = 12) -> void:
 		centers.append(Vector3(r[3],r[0],r[4]))
 		radial.append(Vector3.RIGHT*r[1])
 		lateral.append(Vector3.BACK*r[2])
-	_sweep(centers,radial,lateral,color,segments)
+	_sweep(centers,radial,lateral,color,segments,cap)
 
 func ell(center: Vector3, radii: Vector3, color: Color, angles: Vector3 = Vector3.ZERO, segments: int = 10) -> void:
 	var centers: Array[Vector3] = []
@@ -157,6 +159,8 @@ static func _equipment_material() -> ShaderMaterial:
 shader_type spatial;
 render_mode cull_disabled, diffuse_burley;
 uniform sampler2D weave : filter_linear_mipmap, repeat_enable;
+uniform float wetness = 0.0;
+uniform float mud = 0.0;
 varying vec3 local_point;
 void vertex() {
 	local_point = VERTEX;
@@ -180,11 +184,29 @@ void fragment() {
 	tint *= mix(vec3(1.0),vec3(0.82,0.91,1.0),UV.y*(1.0-sky));
 	vec3 gleam = UV.y * (vec3(0.17,0.20,0.22)*band + vec3(0.17,0.092,0.042)*hem);
 	gleam += edge*(0.042 + UV.y*0.19) * (vec3(0.60,0.72,0.88)+0.38*tint);
+	// Two interlocking rows, fixed to the tunic. Fade links before they
+	// become subpixel noise at the regular play distance.
+	if (abs(UV.y - 0.61) < 0.01) {
+		vec2 cell = UV2;
+		float fade = 1.0-smoothstep(0.14,0.48,max(fwidth(cell.x),fwidth(cell.y)));
+		vec2 a = fract(cell)-0.5;
+		vec2 b = fract(cell+0.5)-0.5;
+		vec2 ring = abs(length(a)-0.4)<abs(length(b)-0.4) ? a : b;
+		float wire = 1.0-smoothstep(0.045,0.119,abs(length(ring)-0.4));
+		tint *= mix(1.0,0.42+wire*(0.64+0.96*ring.y),fade);
+		gleam += vec3(0.20,0.22,0.24)*wire*fade*max(0.0,ring.y);
+	}
 	ALBEDO = OUTPUT_IS_SRGB ? tint : pow(tint,vec3(2.2));
 	EMISSION = OUTPUT_IS_SRGB ? gleam : gleam*0.33;
 	ROUGHNESS = clamp(UV.x+grain.g*0.076,0.16,0.98);
 	SPECULAR = mix(0.47,0.19,fabric);
 	METALLIC = UV.y*0.44;
+	float soaked = wetness*(1.0-0.85*UV.y);
+	ALBEDO *= 1.0-soaked*(0.13+0.18*fabric);
+	ROUGHNESS = mix(ROUGHNESS,0.23+0.22*fabric,soaked*0.78);
+	SPECULAR += soaked*0.14;
+	float clay = mud*smoothstep(-0.23,0.03,-local_point.y+grain.r*0.17-0.12);
+	ALBEDO = mix(ALBEDO,OUTPUT_IS_SRGB ? vec3(0.30,0.20,0.13) : vec3(0.071,0.029,0.011),clay*0.81);
 }
 """
 	_workshop = ShaderMaterial.new()
@@ -192,7 +214,20 @@ void fragment() {
 	_workshop.set_shader_parameter("weave",ImageTexture.create_from_image(grain))
 	return _workshop
 
-func finish() -> ArrayMesh:
+# Bake mail coordinates once in the rest pose so the rings move with
+# the fabric through a twist. No atan in the fragment shader on mobile.
+func _mail_weave() -> PackedVector2Array:
+	var woven := PackedVector2Array()
+	woven.resize(_verts.size())
+	for i in _verts.size():
+		if _finish_uv[i].y!=MAIL.y:
+			continue
+		var p := _verts[i]
+		var arc := 0.10*atan2(p.x,p.z) if p.y<0.0 else 0.20*atan2(p.x,p.z*1.32)
+		woven[i] = Vector2(arc*54.0,p.y*66.0)
+	return woven
+
+func finish(bones:=PackedInt32Array(), weights:=PackedFloat32Array()) -> ArrayMesh:
 	var surface := ArrayMesh.new()
 	if _verts.is_empty():
 		finish_type = Vector2.ZERO
@@ -210,10 +245,16 @@ func finish() -> ArrayMesh:
 	arrays[Mesh.ARRAY_NORMAL] = _normals
 	arrays[Mesh.ARRAY_COLOR] = _colors
 	arrays[Mesh.ARRAY_INDEX] = _indices
+	if not bones.is_empty():
+		assert(bones.size()==_verts.size()*4 and weights.size()==bones.size())
+		arrays[Mesh.ARRAY_BONES] = bones
+		arrays[Mesh.ARRAY_WEIGHTS] = weights
 	var equipment := not _finish_uv.is_empty()
 	if equipment:
 		assert(_finish_uv.size()==_verts.size(),"Set the finish before the first vertex of a joint")
 		arrays[Mesh.ARRAY_TEX_UV] = _finish_uv
+		if _finish_uv.has(MAIL):
+			arrays[Mesh.ARRAY_TEX_UV2] = _mail_weave()
 	surface.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	surface.surface_set_material(0,_equipment_material() if equipment else _pigment)
 	finish_type = Vector2.ZERO

@@ -3,32 +3,39 @@ extends RefCounted
 ## Each row sets height, half width, front, back, nose projection, socket depth
 ## and alar projection. The shallow socket continues behind the blinking lids.
 const ROWS := [
-	[-151,27,99,39,0,0,0],[-143,47,112,8,0,0,0],
-	[-130,64,118,-13,0,0,0],[-114,79,117,-31,0,0,0],
-	[-103,89,114,-44,0,0,0],[-89,96,118,-58,0,0,0],
-	[-76,101,118,-70,1,0,0],[-63,106,118,-82,3,0,0],
-	[-57,109,118,-88,14,0,6],[-51,111,118,-91,26,0,11],
-	[-44,114,118,-96,32,-1,9],[-37,116,118,-102,31,-2,2],
-	[-26,118,117,-109,24,-1,0],[-18,119,115,-114,20,3,0],
-	[-9,119,114,-118,16,6,0],[1,117,115,-121,10,5,0],
-	[11,116,117,-123,5,1,0],[20,117,119,-125,2,-2,0],
-	[30,118,119,-126,0,0,0],[49,118,118,-126,0,0,0],
-	[70,115,112,-124,0,0,0],[89,107,98,-118,0,0,0],
-	[116,82,71,-95,0,0,0],[137,46,30,-57,0,0,0],[145,2,-10,-12,0,0,0]]
+	[-151,20,96,45,0,0,0],[-144,41,112,20,0,0,0],
+	[-131,61,119,-9,0,0,0],[-116,78,118,-24,0,0,0],
+	[-104,88,113,-44,0,0,0],[-89,96,117,-57,0,0,0],
+	[-76,98,118,-69,1,0,0],[-63,100,118,-80,4,0,0],
+	[-57,103,118,-88,16,0,6],[-51,105,118,-91,32,0,13],
+	[-44,109,118,-96,38,0,10],[-37,112,118,-102,33,0,3],
+	[-26,115,116,-109,27,0,0],[-18,116,114,-114,24,4,0],
+	[-9,115,113,-118,19,8,0],[1,114,114,-121,12,8,0],
+	[11,113,118,-123,7,1,0],[20,113,118,-125,3,-3,0],
+	[30,114,119,-126,0,0,0],[49,114,118,-126,0,0,0],
+	[70,110,112,-124,0,0,0],[89,103,98,-118,0,0,0],
+	[116,79,71,-95,0,0,0],[137,44,30,-57,0,0,0],[145,2,-10,-12,0,0,0]]
 # Horizontal coordinates and depth fractions, from the nasal ridge to nape.
 const ARC := [[0,0],[0.066,0.001],[0.116,0.003],[0.162,0.005],[0.221,0.008],
 	[0.31,0.015],[0.42,0.024],[0.53,0.038],[0.63,0.063],[0.73,0.093],
 	[0.84,0.147],[0.93,0.23],[0.98,0.338],[1,0.46],[0.96,0.63],
 	[0.82,0.81],[0.59,0.93],[0.32,0.98],[0,1]]
-const FIELD_ROWS := [0,2,5,7,10,14,17,20,22,24]
+const DISTANT_ROWS := [0,2,5,7,10,13,14,17,20,24]
+const DISTANT_ARC := [0,2,4,6,9,12,15,18]
+const FIELD_ROWS := [0,2,5,7,9,10,13,14,17,20,22,24]
+const TOWN_ROWS := [0,2,3,4,5,6,7,8,9,10,12,13,14,15,16,17,19,20,22,24]
+const TOWN_ARC := [0,1,3,4,5,6,8,9,10,11,13,15,18]
 const FIELD_ARC := [0,2,4,6,8,10,13,15,18]
 
 static func _falloff(d: float) -> float:
 	return exp(-d*d)
 
-static func build(g: RefCounted, skin: Color, hair: Color, jaw: float, detail: bool, hood: bool, age: float) -> void:
-	var levels := range(ROWS.size()) if detail else FIELD_ROWS
-	var cols := range(ARC.size()) if detail else FIELD_ARC
+static func build(g: RefCounted, skin: Color, hair: Color, jaw: float, detail: bool, hood: bool, age: float, town:=false, distant:=false) -> void:
+	var levels := range(ROWS.size()) if detail else (TOWN_ROWS if town else FIELD_ROWS)
+	var cols := range(ARC.size()) if detail else (TOWN_ARC if town else FIELD_ARC)
+	if distant:
+		levels = DISTANT_ROWS
+		cols = DISTANT_ARC
 	var n := 2*(cols.size()-1)
 	var start: int = g._verts.size()
 	for j in levels:
@@ -41,18 +48,28 @@ static func build(g: RefCounted, skin: Color, hair: Color, jaw: float, detail: b
 			var z := lerpf(row[2],row[3],a[1])
 			var tint := skin
 			if a[1]<0.46:
-				var socket := _falloff((x-49)/36)
-				var ridge := _falloff(x/12.8)
-				var wing := _falloff((x-17)/7)
-				var cheek := _falloff((x-66)/28)*_falloff((y+36)/22)
-				z += row[4]*ridge + row[6]*wing - row[5]*socket + 4.1*cheek
+				var socket := _falloff((x-45)/29)
+				var ridge := _falloff(x/(12.5+3.0*_falloff((y+45)/11)))
+				var wing := _falloff((x-19)/7.5)
+				var cheek := _falloff((x-68)/30)*_falloff((y+34)/19)
+				# Model the plane under the cheekbone, folds alongside the nose,
+				# the dip below the lip and two ridges framing the philtrum.
+				var hollow := _falloff((x-76)/28)*_falloff((y+78)/32)
+				var fold := _falloff((x-32+(y+68)*.39)/8.5)*_falloff((y+67)/21)
+				var chin := _falloff(x/43)*_falloff((y+128)/13)
+				var philtrum := _falloff((x-8)/5)*_falloff((y+68)/11)
+				var brow := _falloff((x-42)/37)*_falloff((y-16)/10)
+				var muzzle := _falloff(x/38)*_falloff((y+84)/18)
+				z += -5.65*hollow-(2.2+age*2.0)*fold+2.8*chin+2.1*philtrum+2.9*brow+1.8*muzzle
+				tint = tint.darkened(.073*hollow+.087*fold+.12*smoothstep(79,113,x))
+				z += row[4]*ridge + row[6]*wing - row[5]*socket + 4.6*cheek
 				var orbit := socket*_falloff((y+4)/18)
-				var flush := 0.24*cheek + 0.17*_falloff((y+48)/13)*(ridge+wing)
+				var flush := 0.16*cheek + 0.17*_falloff((y+48)/13)*(ridge+wing)
 				tint = tint.lerp(Color(tint.r*1.05,tint.g*0.59,tint.b*0.7),flush)
-				tint = tint.darkened(orbit*(0.26+age*0.1)+0.19*_falloff((y+59)/6)*_falloff(x/25))
+				tint = tint.darkened(orbit*(0.31+age*0.1)+0.19*_falloff((y+59)/6)*_falloff(x/25))
 				if hood:
 					tint = tint.lerp(Color("#251b35"),0.15+0.41*smoothstep(-35,72,y)+0.15*smoothstep(70,105,x))
-			if y>70:
+			if y>85:
 				tint = hair.darkened(0.2)
 			elif y < -105:
 				tint = tint.darkened(0.19*smoothstep(105,151,-y))
@@ -71,30 +88,39 @@ static func build(g: RefCounted, skin: Color, hair: Color, jaw: float, detail: b
 				g._face(i-n,right-n,right)
 				g._face(i-n,right,i)
 
-# Ellipsoid caps follow the tilt of each socket. Discs stop at the lash line.
+# Socket span and lid curve are shared by both LODs and the blink key.
+const INNER := 23.0
+const WIDTH := 44.0
+const CENTER := 45.0
+
+static func lash(u: float, top: bool) -> float:
+	var arch:=4.0*u*(1.0-u)
+	return -11.0+3.3*u + arch*(8.2-3.4*(u-.5) if top else -5.35-2.45*(u-.5))
+
 static func _eye(s: int, x: float, y: float, lift: float) -> Vector3:
-	var dx := x-49
-	return Vector3(s*x,y,116.5-0.235*dx-0.011*dx*dx-0.012*(y+8)*(y+8)+lift)*0.001
+	var dx:=x-CENTER
+	return Vector3(s*x,y,117.4-.25*dx-.016*dx*dx-.016*(y+9)*(y+9)+lift)*.001
 
 static func _normal(s: int,x: float,y: float) -> Vector3:
-	return Vector3(s*(0.235+0.022*(x-49)),0.024*(y+8),1).normalized()
+	return Vector3(s*(.25+.032*(x-CENTER)),.032*(y+9),1).normalized()
 
-static func _disc(g: RefCounted,s: int,center: Vector2,r: float,h: float,tint: Color,n: int) -> void:
+# A dark limbal ring, upper-lid shadow, lower iris light and a single
+# reflection shared by both eyes. Even the glint clips under the lid.
+static func _disc(g: RefCounted,s: int,center: Vector2,r: float,h: float,tint: Color,n: int,iris:bool=false) -> void:
 	var first: int = g._verts.size()
-	g._v(_eye(s,center.x,center.y,h+0.38),_normal(s,center.x,center.y),tint)
+	g._v(_eye(s,center.x,center.y,h+.29),_normal(s,center.x,center.y),tint)
 	for j in n:
 		var p := center+Vector2.from_angle(TAU*j/n)*r
-		var u := (p.x-22)/55
-		var mid := -11+5*u
-		var bow := 4*u*(1-u)
-		p.y = clampf(p.y,mid-7.9*bow,mid+10.6*bow)
-		var color := tint.darkened(0.24*smoothstep(-10,2,p.y)) if r>7 else tint
+		var u := (p.x-INNER)/WIDTH
+		p.y = clampf(p.y,lash(u,false)+.1,lash(u,true)-.1)
+		var color := tint
+		if iris:
+			color = tint.lightened(.18*smoothstep(-8,-16,p.y)).darkened(.48*smoothstep(-10,-2,p.y))
+			color = color.darkened(.07*(j%2))
 		g._v(_eye(s,p.x,p.y,h),_normal(s,p.x,p.y),color)
 		var next := first+1+(j+1)%n
-		if s>0:
-			g._face(first,first+1+j,next)
-		else:
-			g._face(first,next,first+1+j)
+		if s>0:g._face(first,first+1+j,next)
+		else:g._face(first,next,first+1+j)
 
 static func _strip(g: RefCounted,s: int) -> void:
 	var i: int = g._verts.size()-4
@@ -106,67 +132,67 @@ static func _strip(g: RefCounted,s: int) -> void:
 		g._face(i,i+1,i+3)
 
 static func eye(g: RefCounted,s: int,skin: Color,hair: Color,hood: bool,detail: bool,parts: Array) -> void:
-	var ink := Color("#271920")
-	var pearl := Color("#f2b65d") if hood else Color("#f4e1cd")
-	var steps := 12 if detail else 5
+	var ink := Color("241b23")
+	var pearl := Color("d9b57c") if hood else Color("c4b8ae")
+	var steps := 14 if detail else 5
 	parts.append(g._verts.size())
 	for band in 2 if detail else 1:
 		for j in steps+1:
-			var u := float(j)/steps
-			var x := 22+55*u
-			var bow := 4*u*(1-u)
+			var u:=float(j)/steps
+			var x:=INNER+WIDTH*u
+			var bow:=4*u*(1-u)
 			for k in 2:
-				var f := (k+band)*0.5 if detail else float(k)
-				var y := -11+5*u+lerpf(-8.0,11.0,f)*bow
-				var tint := pearl.darkened(0.24*pow(f,3)+0.19*(1-bow))
+				var f:=(k+band)*.5 if detail else float(k)
+				var y:=lerpf(lash(u,false),lash(u,true),f)
+				var tint:=pearl.darkened(.37*pow(f,3)+.21*(1-bow))
+				tint=tint.lerp(skin.darkened(.35),.79*(1.0-smoothstep(.02,.2,u)))
 				g._v(_eye(s,x,y,0),_normal(s,x,y),tint)
 			if j>0:_strip(g,s)
 	parts.append(g._verts.size())
 	for top: bool in [false,true]:
 		for j in steps+1:
-			var u := float(j)/steps
-			var x := 22+55*u
-			var bow := 4*u*(1-u)
-			var y := -11+5*u+(11.0 if top else -8.0)*bow
-			var width := (0.6+2.8*bow+0.65*u) if top else (0.5+1.3*bow)
-			var tint := ink if top else skin.lerp(ink,0.62)
+			var u:=float(j)/steps
+			var x:=INNER+WIDTH*u
+			var bow:=4*u*(1-u)
+			var y:=lash(u,top)
+			var width:=(.3+1.85*bow+.85*u) if top else (.15+.85*bow)
+			var tint:=ink.lerp(skin,.38*(1.0-u)) if top else skin.lerp(ink,.43)
 			for k in 2:
-				var edge := y+width*(k-0.25)
-				g._v(_eye(s,x,edge,3.1),_normal(s,x,edge),tint)
+				var edge:=y+width*(k-.25)
+				g._v(_eye(s,x,edge,2.8),_normal(s,x,edge),tint)
 			if j>0:_strip(g,s)
 	parts.append(g._verts.size())
-	var center := Vector2(48,-7.8)
-	var n := 18 if detail else 8
-	_disc(g,s,center,11.4,1.4,Color("#713916") if hood else ink,n)
-	if detail:
-		_disc(g,s,center,9.6,2.1,Color("#ffb331") if hood else Color("#a96832"),n)
-		_disc(g,s,center,6.1,2.65,Color("#fff1b1") if hood else Color("#201621"),14)
-	_disc(g,s,center+Vector2(-3.2*s,3.4),2.35,3.6,Color("#fff9eb"),7 if detail else 4)
+	var center:=Vector2(CENTER-.8,-8.0)
+	var n:=20 if detail else 7
+	_disc(g,s,center,9.25,1.22,ink,n)
+	_disc(g,s,center,7.85,1.94,Color("e1a024") if hood else Color("965329"),n,true)
+	_disc(g,s,center,4.1,2.42,Color("432720") if hood else Color("16131c"),13 if detail else 6)
+	if detail and hood:_disc(g,s,center,1.85,2.93,Color("fff2ad"),8)
+	_disc(g,s,center+Vector2(-3.1*s,3.1),1.52,3.2,Color("fff9eb"),6 if detail else 4)
 	parts.append(g._verts.size())
-	# Arched brows taper to the temple. Lighter tips catch the key light.
+	# A straighter lower brow hugs the frontal ridge. The outer third
+	# extends beyond the eye, turning back into the temple.
 	for j in steps+1:
-		var u := float(j)/steps
-		var x := 21+68*u
-		var y := 15+9*sin(u*2.78)-6*pow(u,4)+s*0.9
-		var z := 123-0.0026*x*x-11*pow(u,6)
-		var width := (3.1+2.2*sin(u*PI))*(1-smoothstep(0.59,1,u))
+		var u:=float(j)/steps
+		var x:=17+66*u
+		var y:=9.0+8.5*sin(u*2.65)-6.5*pow(u,4)+s*.9
+		var z:=128-.0032*x*x-7*pow(u,7)
+		var width:=(4.9+1.4*sin(u*PI))*(.47+.53*smoothstep(0,.13,u))*(1-smoothstep(.51,1,u))
 		for sign_y: float in [-1,1]:
-			g._v(Vector3(s*x,y+sign_y*width,z)*0.001,Vector3(s*x*0.008,0,1).normalized(),hair.lerp(ink,0.5-sign_y*0.13))
+			var edge:=y+sign_y*(width+.46*sin(j*2.8)*sin(PI*u))
+			g._v(Vector3(s*x,edge,z)*.001,Vector3(s*x*.006,0,1).normalized(),hair.lerp(ink,.63-sign_y*.16).lerp(skin,.17*maxf(sign_y,0)))
 		if j>0:_strip(g,s)
 	parts.append(g._verts.size())
-
-	# Lid margins travel with the lashes. Their recessed outer edges stay
-	# anchored to the cheek and orbital ridge as the eye closes.
 	for top: bool in [false,true]:
 		for j in steps+1:
-			var u := float(j)/steps
-			var x := 22+55*u
-			var bow := 4*u*(1-u)
-			var y := -11+5*u+(11.0 if top else -8.0)*bow
-			var rim := _eye(s,x,y,1.3)
-			var edge := _eye(s,x,y+(14 if top else -11)*bow,-6)
-			var normal := _normal(s,x,y+(14 if top else -12))
-			g._v(rim,normal,skin.darkened(0.23 if top else 0.12))
-			g._v(edge,_normal(s,x,y),skin.darkened(0.11 if top else 0.05))
+			var u:=float(j)/steps
+			var x:=INNER+WIDTH*u
+			var bow:=4*u*(1-u)
+			var y:=lash(u,top)
+			var rim:=_eye(s,x,y,.9)
+			var edge:=_eye(s,x,y+(13 if top else -10)*bow,-6.3)
+			var normal:=_normal(s,x,y+(14 if top else -11))
+			g._v(rim,normal,skin.darkened(.30 if top else .13))
+			g._v(edge,_normal(s,x,y),skin.darkened(.21 if top else .09))
 			if j>0:_strip(g,s if top else -s)
 	parts.append(g._verts.size())

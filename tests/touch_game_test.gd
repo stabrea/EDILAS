@@ -5,6 +5,7 @@ const Controls = preload("res://ui/controls.gd")
 var g := Game.new()
 var failures := 0
 var checks := 0
+var fingers := {}
 
 func check(ok: bool, label: String) -> void:
 	checks += 1
@@ -13,6 +14,9 @@ func check(ok: bool, label: String) -> void:
 		printerr("FAIL touch game ",label)
 
 func _initialize() -> void:
+	if not OS.get_user_data_dir().contains("EDILAS_QA_"):
+		quit(2)
+		return
 	_run.call_deferred()
 
 func frames(n: int = 6) -> void:
@@ -23,7 +27,12 @@ func finger(id: String, down: bool, index: int = 1) -> void:
 	var e := InputEventScreenTouch.new()
 	e.index = index
 	e.pressed = down
-	e.position = g.touch.button_rect(id).get_center()
+	if down:
+		var box:=g.touch.button_rect(id)
+		check(g.touch.is_visible_in_tree() and box.has_area(),"touchable "+id)
+		fingers[index]=box.get_center()
+	e.position=fingers[index]
+	if not down:fingers.erase(index)
 	root.push_input(e,true)
 	Input.flush_buffered_events()
 
@@ -62,6 +71,11 @@ func menu_tap(id: String, label: String) -> bool:
 
 func mobile_routes() -> void:
 	# Enter via Pause and tap the actual rows. No direct dispatch to a destination.
+	var more:=g.folio.book.find_child("More",true,false) as Button
+	check(is_instance_valid(more) and more.is_visible_in_tree(),"additional pause choices visible")
+	if more:
+		await click(more,true)
+		check(g.folio.scroll.scroll_vertical>0 and more.text=="Main","More shows additional choices")
 	if await menu_tap("go:root:wayglass","Wayglass"):
 		check(g.stack == ["root:pause","root:wayglass"] and g.wayglass.visible,"Pause opens Wayglass")
 		g._back()
@@ -186,13 +200,23 @@ func _run() -> void:
 		check(not g.hud._tool_scroll.visible and not g.hud._tool_next.visible and not g.hud._tool_prev.visible,"mobile toolbar and arrows hidden")
 		for id: String in g.touch.visible_ids():
 			check(safe.encloses(g.touch.button_rect(id)),"touch stays inside safe inset "+id)
-		check(g.touch.button_rect("pause").has_area() and g.touch._mouse_blocks.pause.accessibility_name == "Pause","Pause remains accessible")
+		for b:Button in [g.hud.hearth.pause,g.hud.hearth.pack]:
+			check(b.is_visible_in_tree() and b.get_global_rect().has_area() and safe.encloses(b.get_global_rect()),"visible HUD action in safe bounds")
+			check(b.accessibility_name in ["Pause","Pack"],"HUD action named "+b.accessibility_name)
+		check(not g.touch.button_rect("pause").has_area(),"no duplicate pause button on movement pad")
 	g.touch._relayout()
 	await desktop_toolbar()
 	check(g.controls.touch and g._keys.interact == "Use" and g._keys.attack == "Strike","mobile prompts")
 	g._open("story:intro")
 	await frames()
-	check(g.folio.footer.text.contains("Tap") and g.folio.footer.text.contains("Swipe"),"story panel has touch instructions")
+	check(g.folio.book.has_method("pages_left") and g.folio.book.pages_left()>0,"story appears in short pages")
+	var proceed:=g.folio.book.find_child("Continue",true,false) as Button
+	check(is_instance_valid(proceed) and proceed.is_visible_in_tree() and proceed.accessibility_name=="Continue","touch instructions visible on action")
+	if proceed:
+		var remaining:int=g.folio.book.pages_left()
+		await click(proceed,true)
+		check(g.folio.book.pages_left()==remaining-1 and g.stack==["story:intro"],"one tap advances one beat")
+	check(not g.folio.footer.is_visible_in_tree() and g.folio.footer.text.contains("Tap") and g.folio.footer.text.contains("Swipe"),"story keeps touch hints off the scene")
 	check(is_equal_approx(g.folio.font_scale,1.5),"story text uses mobile scale")
 	var keyboard := InputEventKey.new()
 	keyboard.keycode = KEY_SHIFT
@@ -234,6 +258,7 @@ func _run() -> void:
 	await frames(2)
 	check(g.targets.size() >= 2 and g.touch.button_rect("next").has_area(),"Next appears with multiple nearby targets")
 	var previous_target: Dictionary = g.target
+	var before_context:=g.touch.hearth_label
 	var prior_choice: int = g._choice
 	var pad := InputEventJoypadButton.new()
 	pad.button_index = JOY_BUTTON_RIGHT_STICK
@@ -246,21 +271,45 @@ func _run() -> void:
 	finger("next",false,9)
 	await frames(2)
 	check(g.controls.touch and g._keys.interact == "Use", "overlay action restores touch prompts")
-	check(g._choice == prior_choice + 1 and g.target != previous_target, "Next cycles exactly once while changing mode")
-	check(g.hud._prompt.accessibility_name == g.hud._prompt.text and g.hud._prompt.text.contains("2/"),"accessible prompt names the selected candidate")
+	var panel:=g.nearby
+	check(panel.is_visible_in_tree() and panel.index==prior_choice and panel.items[panel.index].anchor==previous_target,"Next opens on the exact current target")
+	if panel.visible:
+		var step:=panel.find_child("NextTarget",true,false) as Button
+		check(step.accessibility_name=="Next target","explicit target cycling action")
+		await click(step,true)
+		check(panel.index==prior_choice+1 and panel.items[panel.index].anchor!=previous_target,"Next target advances once")
+		check(panel.confirm.accessibility_name==panel.items[panel.index].action and panel.confirm.text==panel.confirm.accessibility_name,"confirmation names selected action")
+		await click(panel.find_child("Cancel",true,false) as Button,true)
+		check(g._choice==prior_choice and g.target==previous_target and not g.paused(),"cancel does not change the target")
+		check(g.touch.hearth_label==before_context and g.touch._mouse_blocks.interact.accessibility_name==before_context,"visible action and accessible label restored")
+	check(g.hud._prompt.accessibility_name == g.hud._prompt.text and g.hud._prompt.text.contains("1/"),"accessible prompt names the retained candidate")
+	# A changed position while a chooser is open must never use an unrelated item.
+	finger("next",true,9)
+	finger("next",false,9)
+	await frames()
+	check(panel.is_visible_in_tree(),"open chooser for stale selection")
+	if panel.visible:
+		g.s.pos=Vector2.ZERO
+		await click(panel.confirm,true)
+		check(not g.paused() and not panel.visible and g.target!=previous_target,"stale selection dismissed without interaction")
+	finger("draw",true,3)
+	await frames(2)
+	finger("draw",false,3)
+	await frames(2)
+	check(g.touch.hearth_combat and not Input.is_action_pressed("ed_attack"),"drawing only prepares combat")
 	finger("attack",true,4)
 	await frames(2)
 	check(Input.is_action_pressed("ed_attack"),"touch attack held")
-	finger("pause",true,5)
-	await frames()
+	await click(g.hud.hearth.pause,true)
 	check(g.stack == ["root:pause"],"touch opens pause")
 	check(not g.touch.visible and not Input.is_action_pressed("ed_attack"),"menu releases held touch actions")
-	finger("pause",false,5)
+	finger("attack",false,4)
 	await mobile_routes()
 	g._resume()
 	await frames()
 	check(g.touch.visible,"touch returns after map")
 	g.build = "wood"
+	await frames(2)
 	finger("right",true,8)
 	await frames(2)
 	check(Input.is_action_pressed("ed_right"),"build touch held")

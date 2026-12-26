@@ -48,6 +48,16 @@ func layout(destination: Dictionary, foot: Vector2, rise: float, selected: Vecto
 		else:
 			flip = foot.y < safe.position.y+_size.y+32
 			pos.y = minf(hero.y-119,foot.y-32)-_size.y if not flip else foot.y+44
+	# A plate above the short hearth covers its fire. Point in from the side
+	# opposite the pilgrim so both the flame and the approaching face read.
+	if destination.id=="hearth" or (destination.id=="home" and absf(hero.x-foot.x)<95):
+		var left:=foot.x-84.0-_size.x
+		var right:=foot.x+84.0
+		var room_left:=left>=safe.position.x
+		if room_left or right+_size.x<=safe.end.x:
+			pos.x=left if room_left and (hero.x>=foot.x or right+_size.x>safe.end.x) else right
+			pos.y=foot.y-0.39*rise-_size.y*0.5
+			flip=false
 	pos = pos.clamp(safe.position,safe.end-_size).round()
 	if not avoid.is_empty():
 		var body := Rect2(hero-Vector2(44,109),Vector2(88,127))
@@ -70,6 +80,7 @@ func layout(destination: Dictionary, foot: Vector2, rise: float, selected: Vecto
 				if is_zero_approx(cost):break
 		if not pos.is_equal_approx(anchor):flip=pos.y>foot.y
 	marks.rect = Rect2(pos,_size)
+	marks.side = destination.id in ["hearth","home"] and absf(marks.rect.get_center().x-foot.x)>_size.x*.5+40
 	marks.label = label
 	marks.foot = foot
 	marks.flip = flip
@@ -86,7 +97,9 @@ func paint(canvas: Node2D, marks: Dictionary) -> void:
 		var edge := Vector2(clampf(foot.x,box.position.x+12,box.end.x-12),box.position.y if marks.flip else box.end.y)
 		if foot.y>box.position.y and foot.y<box.end.y and not box.has_point(foot):
 			edge = Vector2(box.position.x if foot.x<box.position.x else box.end.x,box.get_center().y)
-		var tip := edge+edge.direction_to(foot)*16
+		if marks.get("side",false):
+			edge = Vector2(box.position.x if foot.x<box.position.x else box.end.x, box.get_center().y)
+		var tip := edge+edge.direction_to(foot)*(35.0 if marks.get("side",false) else 16.0)
 		canvas.draw_line(edge,tip,INK,7,true)
 		canvas.draw_line(edge,tip,tint,3,true)
 		canvas.draw_style_box(_plate,box)
@@ -103,3 +116,35 @@ func paint(canvas: Node2D, marks: Dictionary) -> void:
 		canvas.draw_polyline(arrow,INK,10,true)
 		canvas.draw_polyline(arrow,MINT,6,true)
 		canvas.draw_polyline(arrow,Color.WHITE,2,true)
+
+# The touch HUD already names the goal and the action. A small pin
+# preserves the sightline to enemies and the character's shoulders.
+func paint_touch(canvas:Node2D,marks:Dictionary,hero:Vector2,hostile:bool,avoid:Array[Rect2])->void:
+	if hostile:return
+	var selected:Vector2=marks.selected
+	if selected.is_finite():
+		var tip:=selected-Vector2(0,28)
+		var v:=PackedVector2Array([tip+Vector2(-10,-7),tip,tip+Vector2(10,-7)])
+		canvas.draw_polyline(v,INK,8,true)
+		canvas.draw_polyline(v,MINT,4,true)
+	if not marks.has("rect"):return
+	var box:Rect2=marks.rect
+	var point:=box.get_center()
+	var u:=clampf(canvas.get_viewport_rect().size.y/720.,.86,1.5)
+	var r:=19.*u
+	var half:=Vector2.ONE*r
+	var screen:=canvas.get_viewport_rect().grow(-r-4.)
+	var bust:=Rect2(hero-Vector2(61,201)*u,Vector2(122,227)*u)
+	for offset in [Vector2.ZERO,Vector2.LEFT*94.*u,Vector2.RIGHT*94.*u,Vector2.UP*65.*u]:
+		var p:Vector2=point+offset
+		var pin:=Rect2(p-half,2.*half)
+		if not screen.has_point(p) or bust.intersects(pin):continue
+		if avoid.any(func(area:Rect2)->bool:return area.intersects(pin)):continue
+		var tint:=MINT if marks.combined else GOLD
+		var d:Vector2=p.direction_to(marks.foot)
+		if p.distance_to(marks.foot)>r*1.5:
+			canvas.draw_line(p,p+d*r*1.53,INK,5*u,true)
+			canvas.draw_line(p,p+d*r*1.53,tint,2*u,true)
+		canvas.draw_circle(p,r,Color("#06131fbd"),true,-1,true)
+		preload("res://ui/hearth_ink.gd").glyph(canvas,"pin",p,r*2.,tint)
+		return

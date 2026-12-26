@@ -123,14 +123,22 @@ static func inspect_release(owner: String, repo: String, installed_code: int, bo
  var expected := "https://github.com/%s/%s/releases/download/%s/%s" % [owner,repo,tag,ASSET]
  if url is not String or url != expected:
   return _answer("error","APK URL does not match the configured release.")
- if version <= installed_code:
-  return _answer("current","This Android version is up to date.",version)
+ if a.has("state") and a.state != "uploaded":
+  return _answer("error","The Android download is unavailable. Try again later.")
+ # Only Android's integer build code determines upgrade order. Display the
+ # published release name separately so a lagging feed cannot suggest a downgrade.
+ var published := tag if stable_tag(tag) else "build %d" % version
+ if version == installed_code:
+  return _answer("current","You’re current. Latest Android release · " + published,version)
+ if version < installed_code:
+  return _answer("current","This build is newer than the public release · " + published,version)
  var digest: Variant = a.get("digest")
  var digest_re := RegEx.new()
  digest_re.compile("^sha256:[0-9a-f]{64}$")
  if digest is not String or digest_re.search(digest) == null:
   return _answer("error","Release does not include a valid APK SHA-256 digest.")
- var answer := _answer("available","A newer Android release is available.",version,url,int(a.size))
+ var size_mb := maxf(0.1,float(a.size) / 1000000.0)
+ var answer := _answer("available","Update available · %s · %.1f MB" % [published,size_mb],version,url,int(a.size))
  answer["tag"] = tag
  answer["sha256"] = digest.trim_prefix("sha256:")
  return answer

@@ -92,14 +92,36 @@ func _north_south(d: District, edge: Vector2i, y: int, river: bool = false) -> v
 		else:
 			d.trail(portal,false)
 
+static func _local_center(address: Vector2i, r: int) -> Vector2i:
+	if address == Vector2i(-1,0):
+		return ENTRY-OFFSET-address*SIDE
+	return Vector2i(12+(r>>6)%9,12+(r>>13)%9)
+
+static func _title(r: int) -> String:
+	return NAMES[(r>>17)%NAMES.size()] + " " + SITES[r%SITES.size()]
+
+# Resolve the existing discovery key from the original seed. Do not visit
+# or cache thousands of distant terrain chunks each time the player pans.
+func landmark(id: String) -> Dictionary:
+	if id == "wild:moonwash" and _wilds:
+		return {"p":_ford, "name":"Moonwash Narrows"}
+	if not id.begins_with("wild:") or id.length()>24:return {}
+	var parts := id.substr(5).split(",")
+	if parts.size()!=2:return {}
+	for part in parts:
+		if part.length()>9 or not part.is_valid_int() or absi(part.to_int())>67108862:return {}
+	var address := Vector2i(parts[0].to_int(),parts[1].to_int())
+	if id!="wild:%d,%d"%[address.x,address.y]:return {}
+	if address.y==0 and address.x>=0 and address.x<=7:return {}
+	var r := _roll(address,179)
+	return {"p":OFFSET+address*SIDE+_local_center(address,r), "name":_title(r)}
+
 func _create(address: Vector2i) -> District:
 	var district := District.new()
 	var r := _roll(address,179)
-	district.center = Vector2i(12+(r>>6)%9,12+(r>>13)%9)
-	if address == Vector2i(-1,0):
-		district.center = ENTRY-OFFSET-address*SIDE
+	district.center = _local_center(address,r)
 	district.kind = r%SITES.size()
-	district.title = NAMES[(r>>17)%NAMES.size()] + " " + SITES[district.kind]
+	district.title = _title(r)
 	district.id = "wild:%d,%d" % [address.x, address.y]
 	_stamp_site(district,r)
 	district.trail(Vector2i(0,_east(address+Vector2i.LEFT)),true)

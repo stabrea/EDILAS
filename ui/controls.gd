@@ -24,6 +24,15 @@ const DUNGEON_VIEWS := ["Wide","Trail","Close"]
 var dungeon_view := 1
 var reduced := false
 var high_contrast := false
+var action_left := false
+var action_size := 100
+var action_opacity := 100
+
+static func _size_step(value:Variant, minimum:int, maximum:int)->int:
+	if value is not int and value is not float:return 100
+	if not is_finite(float(value)):return 100
+	return roundi(clampf(float(value),minimum,maximum)/5.)*5
+
 var master := 0.7
 var music := 0.7
 var effects := 0.8
@@ -70,6 +79,9 @@ func names() -> Dictionary:
 	return names_map
 
 func load_config(mobile: bool = false) -> void:
+	action_left=false
+	action_size=100
+	action_opacity=100
 	var default_scale := 1.5 if mobile else 1.0
 	text_scale = default_scale
 	dungeon_view = 1
@@ -79,6 +91,9 @@ func load_config(mobile: bool = false) -> void:
 		dungeon_view = clampi(int(config.get_value("view","dungeon_view",1)),0,2)
 		reduced = config.get_value("view","reduced",false)
 		high_contrast = config.get_value("view","high_contrast",false)
+		action_left = config.get_value("touch","left",false)==true
+		action_size = _size_step(config.get_value("touch","size",100),95,120)
+		action_opacity = _size_step(config.get_value("touch","opacity",100),55,100)
 		assists = config.get_value("view","assist",false)
 		for bus: String in ["master","music","effects","ambient"]:
 			set(bus,clampf(config.get_value("audio",bus,get(bus)),0.0,1.0))
@@ -93,6 +108,9 @@ func save_config(refresh_bindings: bool = true) -> bool:
 	config.set_value("view","reduced",reduced)
 	config.set_value("view","high_contrast",high_contrast)
 	config.set_value("view","assist",assists)
+	config.set_value("touch","left",action_left)
+	config.set_value("touch","size",action_size)
+	config.set_value("touch","opacity",action_opacity)
 	for bus: String in ["master","music","effects","ambient"]:
 		config.set_value("audio",bus,get(bus))
 	for action: String in keys:

@@ -5,6 +5,7 @@ const State = preload("res://core/state.gd")
 const Space = preload("res://combat/space.gd")
 const Catalog = preload("res://combat/catalog.gd")
 const FX = preload("res://combat/effects.gd")
+const Ward = preload("res://combat/sanctuary.gd")
 
 static func _refund(s: State, value: float) -> void:
 	s.stamina = minf(s.stamina + value,s.max_stamina)
@@ -91,7 +92,7 @@ static func tick(s: State, mob: Dictionary, dt: float) -> void:
 	if mob.spirit_wait > 0:
 		return
 	var at: Vector2 = mob.spirit_from
-	if s.weapon != "totem" or at.distance_to(mob.p) > float(Catalog.WEAPONS.totem.reach) or not Space.visible(s,at,mob.p):
+	if s.weapon != "totem" or not Ward.can_target(s,mob) or Ward.protected_at(s,at) or at.distance_to(mob.p) > float(Catalog.WEAPONS.totem.reach) or not Space.visible(s,at,mob.p):
 		mob.spirit_count = 0
 		return
 	mob.spirit_count -= 1

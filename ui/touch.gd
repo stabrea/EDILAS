@@ -2,11 +2,21 @@ extends Control
 ## Landscape touch controls emit the same actions as keyboard and gamepad.
 ## No saved gameplay state depends on this overlay.
 signal interaction_started
+signal hearth_request(id:String)
+const FieldPad=preload("res://ui/field_pad.gd")
+const TOGGLES:=["draw","page","sheathe","close"]
+var hearth_combat:=false
+var hearth_skills:=false
+var hearth_label:="Use"
+var _available:=false
+var _left_hand:=false
+var _button_scale:=100
+var _opacity:=100
+var _unit:=1.
+var _context:="hand"
 const ACTIONS: Array[String] = ["up","left","down","right","switch","imprint","next","guard","attack","heavy","interact","dodge","pause"]
 const LABELS := {"up":"▲","left":"◀","down":"▼","right":"▶","switch":"Swap","imprint":"Mark","next":"Next","guard":"Guard","attack":"Strike","heavy":"Heavy","interact":"Use","dodge":"Roll","pause":"Pause"}
 const DIRECTIONS := ["up","left","down","right"]
-const FIELD := ["guard","attack","dodge","interact","pause","page"]
-const EXTRA := ["switch","imprint","heavy"]
 const ARENA := ["guard","attack","dodge","pause","switch","imprint","heavy"]
 const BUILD := ["interact","next","imprint","pause"]
 # Keep the right thumb's combat positions fixed. Heavy shares the optional
@@ -34,7 +44,6 @@ const FADE_AFTER := 3.0
 var _mouse_blocks: Dictionary = {}
 var _last_bounds := Rect2()
 var _compact := false
-var _more := false
 var _multiple_targets := false
 var _arena_mode := false
 
@@ -46,7 +55,7 @@ func _ready() -> void:
 	# The stick hub and diagonal sectors fall between the arrow buttons.
 	# Block the matching pointer there too, while leaving terrain clickable.
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	for id: String in ACTIONS + ["page"]:
+	for id: String in ACTIONS + TOGGLES:
 		var block := Control.new()
 		block.mouse_filter = Control.MOUSE_FILTER_STOP
 		add_child(block)
@@ -88,21 +97,60 @@ static func compact_window() -> bool:
 func compact_mode() -> bool:
 	return _compact
 
+func _special()->bool:
+	return _arena_mode or _build_mode
+
 func visible_ids() -> Array:
-	if _build_mode:
-		return DIRECTIONS + BUILD
-	if _arena_mode:
-		return DIRECTIONS + ARENA
-	if _more:
-		return DIRECTIONS + FIELD + EXTRA
-	return DIRECTIONS + FIELD + (["next"] if _multiple_targets else [])
+	if _build_mode:return DIRECTIONS+BUILD
+	if _arena_mode:return DIRECTIONS+ARENA
+	if hearth_skills:return DIRECTIONS+FieldPad.SKILLS+(["next"] if _multiple_targets else [])
+	if hearth_combat:return DIRECTIONS+(["attack","dodge","heavy","page"] if _art.weapon=="dual" else FieldPad.COMBAT)
+	return DIRECTIONS+["draw"]+(["interact"] if _available else [])+(["next"] if _multiple_targets else [])
 
 func _label(id: String) -> String:
-	if id == "page":
-		return "Back" if _more else "More"
-	if id == "next" and _build_mode:
-		return "Undo"
+	match id:
+		"page": return "More skills"
+		"close": return "Close skills"
+		"draw": return "Draw weapon"
+		"sheathe": return "Put weapon away"
+		"interact": return "Place" if _build_mode else hearth_label
+		"next": return "Undo" if _build_mode else "Choose nearby target"
+		"switch": return "Swap weapon"
+		"imprint": return "Rotate" if _build_mode else "Cast Mark"
 	return LABELS[id]
+
+func set_hearth(left:bool,size_percent:int,opacity:int)->void:
+	var percent:=clampi(size_percent,95,120)
+	var level:=clampi(opacity,55,100)
+	if left==_left_hand and percent==_button_scale and level==_opacity:return
+	if left!=_left_hand or percent!=_button_scale:_clear_fingers()
+	_button_scale=percent
+	_opacity=level
+	_left_hand=left
+	layout_for(_last_bounds,_compact)
+
+func hearth_focus(text:String,available:bool,multiple:bool)->void:
+	var caption:="Use" if text.strip_edges().is_empty() else text.strip_edges()
+	var relayout:=_available!=available or _multiple_targets!=multiple
+	if not relayout and caption==hearth_label:return
+	hearth_label=caption
+	_available=available
+	_multiple_targets=multiple
+	if _mouse_blocks.has("interact"):_mouse_blocks.interact.accessibility_name=_label("interact")
+	if relayout and not _special():_refresh_actions()
+	queue_redraw()
+
+func set_combat(value:bool)->void:
+	if hearth_combat==value and not hearth_skills:return
+	hearth_combat=value
+	hearth_skills=false
+	reveal_controls()
+	_refresh_actions()
+
+func close_skills()->void:
+	if hearth_skills:
+		hearth_skills=false
+		_refresh_actions()
 
 func _relayout() -> void:
 	layout_for(safe_bounds(size),compact_window())
@@ -118,11 +166,36 @@ func _process(delta: float) -> void:
 			layout_for(bounds,compact_window())
 
 func layout_for(bounds: Rect2, compact: bool = false) -> void:
-	if compact != _compact or bounds != _last_bounds:
+	if compact!=_compact or bounds!=_last_bounds:
 		_clear_fingers()
-		_more = false
-	_last_bounds = bounds
-	_compact = compact
+		hearth_skills=false
+	_last_bounds=bounds
+	_compact=compact
+	_rects.clear()
+	if not bounds.has_area():return
+	var shown:=visible_ids()
+	_unit=FieldPad.scale_for(bounds,compact,_button_scale)
+	if _special():
+		_layout_special(bounds,compact,shown)
+	else:
+		for id:String in shown:
+			if id in DIRECTIONS:
+				_rects[id]=FieldPad.movement_box(id,bounds,_left_hand,_unit,compact)
+			elif hearth_skills:
+				_rects[id]=FieldPad.flyout_box(id,bounds,_left_hand,_unit,_multiple_targets)
+			else:
+				_rects[id]=FieldPad.action_box(id,bounds,_left_hand,_unit,compact)
+	for id:String in _mouse_blocks:
+		var block:Control=_mouse_blocks[id]
+		block.visible=_rects.has(id)
+		if block.visible:
+			block.position=_rects[id].position
+			block.size=_rects[id].size
+			block.accessibility_name=_label(id)
+	_frame_stick()
+	queue_redraw()
+
+func _layout_special(bounds:Rect2,compact:bool,shown:Array)->void:
 	var gap := 8.0 if compact else minf(12.0,bounds.size.x*0.015)
 	var margin := 16.0 if compact else 18.0
 	var bottom := 32.0 if compact else margin
@@ -133,21 +206,9 @@ func layout_for(bounds: Rect2, compact: bool = false) -> void:
 	var y := bounds.end.y - bottom - grid
 	var left := Vector2(bounds.position.x+margin,y)
 	var right := Vector2(bounds.end.x-margin-grid,y)
-	_rects.clear()
-	var shown := visible_ids()
-	for id: String in ACTIONS + ["page"]:
-		if _mouse_blocks.has(id):
-			_mouse_blocks[id].visible = id in shown
-		if id not in shown:
-			continue
-		var origin := left if id in DIRECTIONS else right
-		_rects[id] = Rect2(origin + Vector2(PLACES[id])*step,Vector2(side,side))
-		if _mouse_blocks.has(id):
-			_mouse_blocks[id].position = _rects[id].position
-			_mouse_blocks[id].size = _rects[id].size
-			_mouse_blocks[id].accessibility_name = _label(id)
-	_frame_stick()
-	queue_redraw()
+	for id:String in shown:
+		var origin := left if (id in DIRECTIONS)!=_left_hand else right
+		_rects[id]=Rect2(origin+Vector2(PLACES[id])*step,Vector2(side,side))
 
 func _frame_stick() -> void:
 	_stick = (button_rect("left").get_center()+button_rect("right").get_center())*0.5
@@ -164,8 +225,20 @@ func _clear_fingers() -> void:
 func _held(id: String) -> bool:
 	return _touches.values().has(id) or _second.values().has(id)
 
+# Preserve radius and free heading for travel. Keep the discrete edges
+# for menus, duels, and the controls which rely on a jump press.
+func travel_axis(fallback:Vector2)->Vector2:
+	if not _enabled or _arena_mode or _build_mode or _movement.is_empty():return fallback
+	var result:=Vector2.ZERO
+	for axis:Vector2 in _movement.values():result+=axis
+	return result.limit_length()
+
 func _steer(finger: int, point: Vector2) -> void:
 	var offset := point-_stick
+	var radius:=offset.length()/maxf(_reach,1.)
+	var v:=offset.normalized()*clampf((radius-.26)/.74,0.,1.)
+	if _movement.get(finger,Vector2.ZERO)!=v:queue_redraw()
+	_movement[finger]=v
 	var axes: Array[String] = []
 	if offset.length() > 0.26*_reach:
 		# Eight sectors, with a small neutral hub. Moving beyond the ring
@@ -203,22 +276,17 @@ func _refresh_actions() -> void:
 	layout_for(_last_bounds,_compact)
 
 func _next_page() -> void:
-	_more = not _more
+	hearth_skills=not hearth_skills
 	_refresh_actions()
 
 func set_target_count(count: int) -> void:
-	var multiple := count >= 2
-	if multiple == _multiple_targets:
-		return
-	_multiple_targets = multiple
-	if not _build_mode and not _arena_mode and not _more:
-		_refresh_actions()
+	hearth_focus(hearth_label,count>0,count>=2)
 
 func set_arena_mode(value: bool) -> void:
 	if _arena_mode == value:
 		return
 	_arena_mode = value
-	_more = false
+	hearth_skills = false
 	_refresh_actions()
 
 func set_build_mode(value: bool) -> void:
@@ -229,7 +297,7 @@ func set_build_mode(value: bool) -> void:
 		if _touches[finger] == "next":
 			_cancel_action(finger)
 	_build_mode = value
-	_more = false
+	hearth_skills = false
 	reveal_controls()
 	_refresh_actions()
 
@@ -254,8 +322,7 @@ func set_active(value: bool) -> void:
 	visible = value
 	if not value:
 		_clear_fingers()
-		if _more:
-			_next_page()
+		close_skills()
 	queue_redraw()
 
 func _emit_action(id: String, pressed: bool) -> void:
@@ -275,7 +342,7 @@ func _has_point(point: Vector2) -> bool:
 	return _reach > 0.0 and point.distance_to(_stick) < 1.34*_reach
 
 func owns_point(point: Vector2) -> bool:
-	return _enabled and (_has_point(point) or _at(point) != "")
+	return _enabled and (hearth_skills or _has_point(point) or _at(point) != "")
 
 func _at(p: Vector2) -> String:
 	for id: String in _rects:
@@ -293,21 +360,34 @@ func _input(event: InputEvent) -> void:
 			var id := _at(e.position)
 			if id in DIRECTIONS or (id=="" and _has_point(e.position)):
 				interaction_started.emit()
-				_movement[e.index] = true
+				_movement[e.index] = Vector2.ZERO
 				_steer(e.index,e.position)
 				get_viewport().set_input_as_handled()
 				return
 			if id != "":
 				interaction_started.emit()
-			if id == "page":
-				_touches[e.index] = ""
-				_next_page()
+			if id in TOGGLES or (hearth_skills and id==""):
+				# Claim the pointer before the mode swap. The same press can
+				# never become Strike or Heavy when a button appears beneath it.
+				_touches[e.index]=""
+				match id:
+					"draw":set_combat(true)
+					"sheathe":set_combat(false)
+					"page":_next_page()
+					_:close_skills()
 				get_viewport().set_input_as_handled()
-			elif id != "":
-				var first := not _held(id)
-				_touches[e.index] = id
-				if first:
-					_emit_action(id,true)
+			elif id=="next" and not _special():
+				_touches[e.index]=""
+				close_skills()
+				get_viewport().set_input_as_handled()
+				hearth_request.emit("nearby")
+			elif id!="":
+				# Switch and Mark are one-shot actions. Their releases still
+				# belong to the original finger after the flyout has closed.
+				if hearth_skills:close_skills()
+				var first:=not _held(id)
+				_touches[e.index]=id
+				if first:_emit_action(id,true)
 				get_viewport().set_input_as_handled()
 		elif _touches.has(e.index):
 			var id: String = _touches[e.index]
@@ -338,6 +418,18 @@ func set_high_contrast(value: bool) -> void:
 
 func show_context(held: String, focus: String) -> void:
 	var next := "key"
+	var pic: String="hand"
+	match focus:
+		"npc":pic="chat"
+		"tree":pic="axe"
+		"well":pic="bucket"
+		"hearth","campfire","stove":pic="fire"
+		"exit","shop","home","tavern","stairs":pic="door"
+		"workbench","furnace","forge","ore":pic="forge"
+		"garden","bush","plant":pic="food"
+	if pic!=_context:
+		_context=pic
+		queue_redraw()
 	match focus:
 		"tree": next = "axe"
 		"fish": next = "fish"
@@ -353,7 +445,9 @@ func show_context(held: String, focus: String) -> void:
 		"npc": next = "book"
 	if _use_icon!=next or _art.weapon!=held:
 		_use_icon = next
+		var different_guard:bool=(_art.weapon=="dual")!=(held=="dual")
 		_art.weapon = held
+		if different_guard and hearth_combat and not _special():_refresh_actions()
 		_art.use_icon = next
 		queue_redraw()
 
@@ -377,7 +471,21 @@ func _draw() -> void:
 	if not _enabled:
 		return
 	var move := Vector2(float(_held("right"))-float(_held("left")),float(_held("down"))-float(_held("up")))
-	_art.stick(self,_stick,_reach,move,visual_style(false),_high_contrast)
+	if not _special():
+		var a:=1. if _high_contrast else _opacity*.01
+		var paint_size:=_unit*minf(1.,_button_scale*.01)
+		FieldPad.stick(self,_stick,_reach,travel_axis(move),a,_high_contrast)
+		var ids:Array=FieldPad.COMBAT if hearth_combat else visible_ids()
+		for id:String in ids:
+			if id in DIRECTIONS or (id=="guard" and _art.weapon=="dual"):continue
+			var r:=FieldPad.action_box(id,_last_bounds,_left_hand,_unit,_compact)
+			var pic:=_context if id=="interact" else id
+			FieldPad.key(self,id,r,pic,_label(id),a,_held(id),_high_contrast,paint_size)
+		if hearth_skills:
+			var extra:Array=FieldPad.SKILLS+(["next"] if _multiple_targets else [])
+			FieldPad.flyout(self,_last_bounds,_rects,extra,_art.weapon,_touches.values())
+		return
+	_art.stick(self,_stick,_reach,travel_axis(move),visual_style(false),_high_contrast)
 	for id: String in visible_ids():
 		if id in DIRECTIONS:
 			continue

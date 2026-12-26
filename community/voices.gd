@@ -131,7 +131,11 @@ static func present(s: State, id: String) -> bool:
 static func birthday(s: State, id: String) -> bool:
 	return posmod(s.day-1,28)+1 == PEOPLE[id][2]
 
+static func resting(s: State, id: String) -> bool:
+	return int(s.social.get("injury",{}).get(id,0))>s.day or (id=="marcus" and s.flags.get("injured",false))
+
 static func activity(s: State, id: String) -> String:
+	if resting(s,id):return "Resting in Haven"
 	return PEOPLE[id][3 if s.minute >= 360 and s.minute < 1080 else 4]
 
 static func reaction_id(s: State) -> String:

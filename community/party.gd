@@ -18,7 +18,7 @@ const ROLES := {
 const STEPS := [Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT,Vector2i.UP]
 
 static func _ready_friend(s: State,id: String) -> bool:
-	return ROLES.has(id) and s.social.bonds.get(id,0)>=1000 and s.social.injury.get(id,0)<=s.day and not (id=="marcus" and s.flags.get("injured",false))
+	return ROLES.has(id) and s.social.bonds.get(id,0)>=1000 and not Voices.resting(s,id)
 
 static func _record(s: State) -> Dictionary:
 	var data: Variant = s.flags.get(KEY)
@@ -34,7 +34,11 @@ static func second_id(s: State) -> String:
 		return ""
 	return d.mate if _ready_friend(s,d.mate) else ""
 
+static func travelling(s: State,id: String) -> bool:
+	return not id.is_empty() and (id==s.companion or id==second_id(s))
+
 static func release(s: State) -> void:
+	Intent.Scout.reset(s)
 	if s.has_meta(&"support_post"):
 		s.remove_meta(&"support_post")
 	if s.has_meta(MOTION):
@@ -55,7 +59,8 @@ func death(s: State) -> void:
 	release(s)
 
 static func _haven(s: State) -> bool:
-	return s.region==0 and ((s.mode=="field" and s.pos.length_squared()<144.0) or (s.mode=="room" and s.place in ["home","shop","tavern"]))
+	if s.mode=="field":return s.region==0 and (s.pos.length_squared()<144.0 or preload("res://combat/sanctuary.gd").district(s,s.pos))
+	return s.mode=="room" and s.region==0 and s.place in ["home","shop","tavern"]
 
 func panel(s: State,_page: String) -> Dictionary:
 	var rows: Array=[]
@@ -194,11 +199,15 @@ static func _move(s: State,dt: float) -> Dictionary:
 	return m
 
 func tick(s: State,dt: float) -> void:
-	if not s.flags.has(KEY) or s.mode=="arena" or dt<=0 or not is_finite(dt) or s.hp<=0:
+	if dt<=0 or not is_finite(dt):return
+	if s.companion.is_empty() and not s.flags.has(KEY) and not s.has_meta(Intent.Scout.MEMORY):return
+	if s.mode=="arena" or s.hp<=0:
+		Intent.Scout.reset(s)
 		return
 	var id:=second_id(s)
+	Intent.Scout.tick(s,id)
 	if id.is_empty():
-		release(s)
+		if s.has_meta(MOTION) or (s.flags.has(KEY) and _record(s).mate):release(s)
 		return
 	var m:=_move(s,dt)
 	if m.is_empty() or s.mode=="room" or not s.battle.get("aggro",false):

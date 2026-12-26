@@ -238,7 +238,8 @@ static func aim(a: Dictionary) -> void:
 			zones.append(_column(b + direction * (reach - 24.0) / 2.0, reach + 24.0, 45.0))
 		"leap", "warp", "erupt":
 			a.target = clampf(x, 173.0, WIDTH - 173.0)
-			zones.append(_column(x, 122.0, 184.0 if kind == "erupt" else 106.0))
+			# The clamped landing is what the player sees at both arena edges.
+			zones.append(_column(a.target, 122.0, 184.0 if kind == "erupt" else 106.0))
 		"dash", "mirror":
 			a.target = clampf(x + direction * 60.0, 173.0, WIDTH - 173.0)
 			var left := minf(b, x) - 60.0

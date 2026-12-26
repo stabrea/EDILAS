@@ -1,5 +1,5 @@
 extends RefCounted
-## One simulation for isometric wilderness and orthogonal rooms.
+## One simulation for the wilderness and indoor rooms.
 ## Commands have no references to the camera, nodes or Input singleton.
 
 const State = preload("res://core/state.gd")
@@ -30,7 +30,7 @@ func enter(s: State) -> void:
 		"roll":0.0,"roll_cd":0.0,"roll_dir":s.facing,"immune":0.0,"guard":false,
 		"parry":0.0,"parry_cd":0.0,"hurt":0.0,"slow":0.0,"recover":0.0,
 		"echo":0,"echo_time":0.0,"echo_spent":false,"chain":0,"chain_time":0.0,"attack_buffer":0.0,"heavy_buffer":false,
-		"dodge_buffer":0.0,"companion":s.pos,"assist":1.2,"hint":0.0},true)
+		"dodge_buffer":0.0,"dual_time":0.0,"companion":s.pos,"assist":1.2,"hint":0.0},true)
 
 func cleared(s: State) -> bool:
 	# The final rift chamber is explicitly empty. The shrine remains required.
@@ -84,7 +84,7 @@ func _equip(s: State, id: String) -> void:
 func _direction(s: State, aim: Vector2) -> Vector2:
 	if not aim.is_zero_approx():
 		return aim.normalized()
-	var nearest := Space.nearest(s,s.pos,maxf(7.0,float(Catalog.WEAPONS[s.weapon].reach)))
+	var nearest := Space.nearest(s,s.pos,maxf(7.0,float(Catalog.WEAPONS[s.weapon].reach)),[],Lessons.can_target)
 	if nearest and s.pos.distance_squared_to(nearest.p) > 0.001:
 		return s.pos.direction_to(nearest.p)
 	return s.facing.normalized() if not s.facing.is_zero_approx() else Vector2.RIGHT
@@ -227,7 +227,7 @@ func _weapon_hit(s: State, mob: Dictionary, factor: float) -> void:
 	mob.hurt = 0.16
 	mob.active = true
 	FX.text(s,mob.p,str(value) + ("!" if crit else " +" if weak else ""),tint)
-	FX.add(s,"spark",mob.p,mob.p,tint,0.23)
+	FX.contact(s,mob,thrust,tint,b.heavy,crit)
 	s.sound("critical" if crit else "hit")
 
 func _impact(s: State) -> void:
@@ -256,7 +256,7 @@ func _impact(s: State) -> void:
 	for mob: Dictionary in b.mobs:
 		var diff: Vector2 = mob.p - s.pos
 		var distance := diff.length()
-		if mob.hp <= 0 or distance > specs.reach or not Space.visible(s,s.pos,mob.p):
+		if distance > specs.reach or not Lessons.can_target(s,mob) or not Space.visible(s,s.pos,mob.p):
 			continue
 		if not spin and distance > 0.23 and line.dot(diff.normalized()) < specs.arc:
 			continue
@@ -292,7 +292,7 @@ func _impact(s: State) -> void:
 		if s.weapon == "staff":
 			var hit := [target.id]
 			for i in (2 if Catalog.mastery(s) >= 5 else 1):
-				var other := Space.nearest(s,target.p,2.0,hit)
+				var other := Space.nearest(s,target.p,2.0,hit,Lessons.can_target)
 				if not other:
 					break
 				hit.append(other.id)
@@ -314,38 +314,51 @@ func _imprint(s: State, aim: Vector2) -> void:
 		_tip(s,"%ds to recharge" % ceili(b.imprint_cd))
 		return
 	var spec: Dictionary = Catalog.IMPRINTS[id]
+	if id == "shield" and b.shield >= 3:
+		_tip(s,"Shield still full")
+		return
+	# Find valid contacts before spending the charge. Dive can always
+	# grant immunity, even without a nearby foe.
+	var targets: Array[Dictionary] = []
+	if id in ["vine","slam","dive","spore"]:
+		var line := _direction(s,aim) if id == "vine" else Vector2.ZERO
+		for mob: Dictionary in b.mobs:
+			if not Lessons.can_target(s,mob):continue
+			var d: Vector2 = mob.p - s.pos
+			if d.length() > (6.0 if id == "vine" else 4.0) or not Space.visible(s,s.pos,mob.p):
+				continue
+			if id == "vine" and (d.dot(line) < 0 or absf(line.cross(d)) > 0.95):
+				continue
+			targets.append(mob)
+		if targets.is_empty() and id != "dive":
+			_tip(s,"No foe in reach")
+			return
+	# Wand stance reads the cooldown while calculating the first hit.
 	b.imprint_cd = spec.cd * clampf(1.0-s.mod("imprint"),0.5,1.0)
-	var line := _direction(s,aim)
 	if id == "shield":
 		b.shield = 3
 	elif id == "phase":
 		b.immune = maxf(b.immune,2.0)
 	elif id == "dive":
 		b.immune = maxf(b.immune,3.0)
-	if id in ["vine","slam","dive","spore"]:
-		for mob: Dictionary in b.mobs:
-			var d: Vector2 = mob.p - s.pos
-			if d.length() > (6.0 if id == "vine" else 4.0) or not Space.visible(s,s.pos,mob.p):
-				continue
-			if id == "vine" and (d.dot(line) < 0 or absf(line.cross(d)) > 0.95):
-				continue
-			match id:
-				"vine":
-					mob.root = 3.0
-					mob.tell = 0.0
-					mob.hp -= Catalog.damage(s)
-				"slam":
-					mob.tell = 0.0
-					mob.p = Space.move_safe(s,mob.p,d.normalized() * 2.3)
-					mob.hp -= Catalog.damage(s,true) * 1.5
-				"dive":
-					mob.hp -= Catalog.damage(s,true)
-				"spore":
-					mob.poison = 10.0
-					mob.venom_tick = 0.0
-			mob.active = true
-			mob.hurt = 0.16
-			FX.add(s,"spark",mob.p,mob.p,FX.ROOT,0.32)
+	for mob: Dictionary in targets:
+		match id:
+			"vine":
+				mob.root = 3.0
+				mob.tell = 0.0
+				mob.hp -= Catalog.damage(s)
+			"slam":
+				mob.tell = 0.0
+				mob.p = Space.move_safe(s,mob.p,s.pos.direction_to(mob.p) * 2.3)
+				mob.hp -= Catalog.damage(s,true) * 1.5
+			"dive":
+				mob.hp -= Catalog.damage(s,true)
+			"spore":
+				mob.poison = 10.0
+				mob.venom_tick = 0.0
+		mob.active = true
+		mob.hurt = 0.16
+		FX.add(s,"spark",mob.p,mob.p,FX.ROOT,0.32)
 	FX.text(s,s.pos,spec.name,FX.ROOT)
 	FX.add(s,"burst",s.pos,s.pos,FX.ROOT,0.38,"",4.0 if id in ["slam","spore","dive"] else 1.0)
 	s.sound("cast")
@@ -375,6 +388,19 @@ func _friend(s: State, dt: float) -> void:
 		target.hurt = 0.14
 		FX.add(s,"bolt",b.companion,target.p,FX.ROOT,0.18)
 
+# A bank crossing can happen midway through a heavy attack. Close all
+# hand-dependent windows before enemies resolve the tick; keep the cost paid.
+static func _free_hands(b: Dictionary) -> void:
+	b.roll = 0.0
+	b.dodge_buffer = 0.0
+	b.attack_buffer = 0.0
+	b.heavy_buffer = false
+	b.windup = 0.0
+	b.swing = 0.0
+	b.guard = false
+	b.parry = 0.0
+	b.dual_time = 0.0
+
 func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> void:
 	if dt <= 0 or s.hp <= 0 or s.mode == "arena":
 		return
@@ -397,10 +423,7 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 	var move: Vector2 = Vector2(input.get("move",Vector2.ZERO)).limit_length(1.0)
 	var swimming := Swimming.active(s)
 	if swimming:
-		# Keep hands free for strokes. Never buffer a roll or strike for the bank.
-		b.roll = 0.0
-		b.dodge_buffer = 0.0
-		b.attack_buffer = 0.0
+		_free_hands(b)
 	var aim: Vector2 = input.get("aim",Vector2.ZERO)
 	if b.windup > 0:
 		if not move.is_zero_approx():
@@ -458,6 +481,7 @@ func tick(s: State, dt: float, spawns: Array[Vector2i], input: Dictionary) -> vo
 		s.pos = Space.move_safe(s,s.pos,move * dt * speed,true)
 	b.moving = not previous.is_equal_approx(s.pos)
 	if b.moving and not swimming and Swimming.active(s):
+		_free_hands(b)
 		Swimming.entered(s)
 		preload("res://journey/stance.gd").reset(s)
 	_friend(s,dt)

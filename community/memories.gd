@@ -122,7 +122,9 @@ const STORIES := {
 
 static func _in_haven(s: State) -> bool:
 	# A travelling companion may also be spoken to at the bottom of a mine.
-	return (s.mode == "field" and s.region == 0 and absf(s.pos.x) <= 14.0 and absf(s.pos.y) <= 12.0) or (s.mode == "room" and s.place == "tavern")
+	if s.mode=="room":return s.place=="tavern"
+	if s.mode!="field" or s.region!=0:return false
+	return (absf(s.pos.x)<=14.0 and absf(s.pos.y)<=12.0) or preload("res://combat/sanctuary.gd").district(s,s.pos)
 
 static func _record(s: State, id: String) -> Dictionary:
 	var records: Variant = s.flags.get(KEY,{})

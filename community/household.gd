@@ -6,6 +6,7 @@ const Voices = preload("res://community/voices.gd")
 const Social = preload("res://community/social.gd")
 const Evenings = preload("res://community/hearth_evenings.gd")
 const Food = preload("res://journey/nutrition.gd")
+const Post = preload("res://community/wren_post.gd")
 const KEY := "household_v1"
 const YEAR := 28
 const FIRST_AGE := 23
@@ -125,6 +126,8 @@ func panel(s: State,page: String) -> Dictionary:
 	var child := child_age(s,d)
 	var household := spouse!="" or friend!="" or child>0
 	var home := at_home(s)
+	if page=="bird":
+		return Post.panel(s,d,home)
 	if page=="evening":
 		return Evenings.panel(s,spouse)
 	if home and page=="adopt" and spouse!="" and child==0:
@@ -136,6 +139,8 @@ func panel(s: State,page: String) -> Dictionary:
 	if spouse: line+="\nMarried to "+_name(spouse)
 	if friend: line+="\nBest friend   ·   "+_name(friend)
 	if child: line+="\nWren   ·   Age %d   ·   %d shared moments"%[child,d.care]
+	if Post.eligible(s,d):
+		rows.append(Post.entry(s,d))
 	if not home:
 		line+="\nVisit the farmhouse to spend time together."
 	else:
@@ -183,6 +188,8 @@ func panel(s: State,page: String) -> Dictionary:
 	return {"title":"By the hearth","body":line,"portrait":spouse if spouse else friend,"rows":rows}
 
 func act(s: State,id: String) -> String:
+	if id.begins_with("wings:"):
+		return Post.act(s,record(s),at_home(s),id,Social.reward)
 	if id.begins_with("pair:"):
 		return Evenings.act(s,partner(s),id)
 	if not at_home(s) or id.count(":")!=2:
@@ -227,8 +234,7 @@ func act(s: State,id: String) -> String:
 			if cmd=="meal":
 				s.hp=minf(s.max_hp,s.hp+10)
 				s.flags.fullness_v1=minf(100.0,Food.level(s)+20)
-				s.flags.last_meal_at=s.elapsed
-				s.flags.last_meal_item="stew"
+				Food.record_meal(s,"stew")
 				note="You scrape the pan clean together."
 			else:
 				for who: String in [friend,spouse]:
@@ -272,6 +278,7 @@ func day(s: State) -> void:
 	if d.asked and not d.joined and s.day==d.asked+1:
 		s.notify("Thomas left Wren’s letter at the farmhouse.")
 	if d.joined:
+		Post.dawn(s,d)
 		var together: int = s.day-d.joined
 		if together==7:
 			s.notify("Wren has a question for you at home.")

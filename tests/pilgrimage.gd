@@ -362,8 +362,14 @@ func _home() -> bool:
 		return _fail("Unexpected seed quote %d" % quote)
 	if not _select("social","shop","cash:*:buy:seed:*") or s.count("seed") != seeds+1 or s.gold != money-quote:
 		return _fail("Haven seed purchase did not reconcile")
+	var kills_before_walk: int = s.battle.kills
 	if not _open("exit","") or not _open("tavern","") or not _open("bar","go:social:tavern"):
 		return false
+	# The walk can cross a spawn. Ordinary Haven foes pay 2g each.
+	var loot: int = 2 * (s.battle.kills - kills_before_walk)
+	var before_service := money - quote + loot
+	if s.gold != before_service:
+		return _fail("Haven walk expected %dg after %dg loot, got %dg" % [before_service,loot,s.gold])
 	if not _select("social","tavern","page:list") or not _select("social","list","bar:*:list:stew*"):
 		return false
 	if not _select("social","tavern","bar:*:seat:*") or not _resume():
@@ -371,9 +377,9 @@ func _home() -> bool:
 	if not _select("social","tavern","bar:*:serve:stew*") or not _select("social","tavern","bar:*:wash:*"):
 		return false
 	var inn: Dictionary = s.social.inn
-	if inn.dirty != 0 or inn.total != 1 or not inn.stock.is_empty() or inn.today.tips <= 0 or s.gold != money - quote + inn.today.paid + inn.today.tips:
+	if inn.dirty != 0 or inn.total != 1 or not inn.stock.is_empty() or inn.today.tips <= 0 or s.gold != before_service + inn.today.paid + inn.today.tips:
 		return _fail("Tavern service and ledger did not reconcile")
-	print("  Haven purchase=-%dg stew=%dg tips=%dg net=%dg" % [quote,inn.today.paid,inn.today.tips,s.gold-money])
+	print("  Haven purchase=-%dg loot=%dg stew=%dg tips=%dg net=%dg" % [quote,loot,inn.today.paid,inn.today.tips,s.gold-money])
 	if not _open("exit","") or not _open("lily","go:social:npc:lily") or not _open("eldric","go:social:npc:eldric"):
 		return false
 	if not _open("furnace","go:craft:recipes:furnace"):

@@ -181,6 +181,8 @@ func _dungeon(s: State) -> void:
 	if _down < 0:
 		_down = _furthest(dist, [_entry])
 	var back := _distances(_down)
+	entry_passage = _passage(_entry,back)
+	stair_passage = _passage(_down,dist)
 	# The shrine stands on the main route, and the supplies reward a detour.
 	var middle := floori(int(dist[_down]) / 2.0)
 	for id: int in dist:
@@ -200,6 +202,13 @@ func _dungeon(s: State) -> void:
 				_cut(id,link)
 	_cave_in(dist,back)
 	_populate(dist)
+
+func _passage(id: int, remaining: Dictionary) -> Vector2i:
+	# Follow a surveyed connection. A collapsed shortcut is not an approach.
+	for neighbor: int in _cuts[id]:
+		if remaining[neighbor] < remaining[id]:
+			return (_point(neighbor)-_point(id)).sign()
+	return Vector2i.ZERO
 
 func _survey(description: String) -> void:
 	var paths := description.split("/")

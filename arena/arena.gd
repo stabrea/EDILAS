@@ -293,9 +293,12 @@ func _incoming(s: State) -> void:
 	else:
 		a.hurt = 0.22
 		a.move_lock = 0.14
-		a.vx = -float(a.facing) * 120.0
-		if Patterns.MOVES[a.move][1] == "pull":
-			a.vx = float(a.facing) * 310.0
+		# A dash can cross behind a hero locked in a windup. Force follows
+		# the source of the hit even while the hero is facing away.
+		var toward := signf(float(a.bx) - float(a.x))
+		if is_zero_approx(toward):
+			toward = float(a.facing)
+		a.vx = toward * (310.0 if Patterns.MOVES[a.move][1] == "pull" else -120.0)
 		if a.action != "heavy":
 			a.action = ""
 			a.plunge = false

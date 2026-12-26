@@ -9,6 +9,12 @@ var route: Route
 const PORT := 49736
 const COMMAND := 16
 const SURVEY := 152
+# Bytes 147–151 follow the eight enemy slots. Older guests ignore the tail.
+# Advertise only local facts about already visible actors, never a world ID.
+const CUE := 147
+const CUE_TAG := 0xc1
+enum Aid { READY, FULL, FAR, COVER, CHARGING }
+const ATTACKS := ["", "Strike", "Charge", "Slam"]
 const MAGIC := 0x45444c31
 const GOODBYE := 0x45444c58
 const LOBBY_MS := 120000
@@ -133,6 +139,11 @@ func via_relay(s: State, couch: Couch, server: String, offer: bool, invite: Stri
 	_last=_start
 	status="Connecting to relay…"
 	return true
+
+func invitation_seconds() -> int:
+	if not active or not hosting or linked or code=="":return 0
+	var elapsed := Time.get_ticks_msec() - (route._created if route else _start)
+	return clampi(ceili(((Route.LOBBY_LIMIT if route else LOBBY_MS)-elapsed)/1000.0),0,120)
 
 func _through_relay(s: State, couch: Couch, now: int) -> void:
 	var current := s.get_instance_id() if s else 0
@@ -419,6 +430,8 @@ func _receive(data: PackedByteArray,s: State) -> bool:
 	stalled = false
 	radar = {"armed":bool(data[101]),"pilot":pilot,"spirit":spirit,"hp":int(data[9]),"paused":bool(data[8]),"threats":threats,"cooldown":int(data[11]),"cells":cells}
 	if not data[8] and data[101] and data.decode_u16(102)==Result.TAG:
+		if data[CUE]==CUE_TAG:
+			_read_cues(data)
 		radar.mend = Result.read(data,Result.MEND)
 		radar.cast = Result.read(data,Result.CAST)
 		if data[Result.SLOT]>0 and data[Result.SLOT]<=threats.size() and not radar.cast.is_empty():
@@ -427,6 +440,23 @@ func _receive(data: PackedByteArray,s: State) -> bool:
 	code = ""
 	_guest_status()
 	return true
+
+func _read_cues(data: PackedByteArray) -> void:
+	var aid := data[CUE+1]
+	if aid<=Aid.CHARGING and radar.cooldown==0:
+		radar.aid = aid
+	var slot := data[CUE+2]-1
+	var kind := data[CUE+3]
+	if slot>=0 and slot<radar.threats.size() and kind>0 and kind<ATTACKS.size() and data[CUE+4]>0:
+		radar.warning = {"slot":slot,"label":ATTACKS[kind],"remaining":data[CUE+4]/255.0}
+
+func _mend_window(s: State) -> Aid:
+	# The survey is advice only. The host checks the actual press in Couch.
+	if _ally._wind>0:return Aid.CHARGING
+	if s.hp>=s.max_hp:return Aid.FULL
+	if _ally.pos.distance_to(s.pos)>2.5:return Aid.FAR
+	if not Couch.Space.visible(s,_ally.pos,s.pos):return Aid.COVER
+	return Aid.READY
 
 static func _point(data: PackedByteArray,i: int) -> Vector2:
 	return Vector2(data.decode_s16(i),data.decode_s16(i+2))/100.0
@@ -462,11 +492,24 @@ func _survey(s: State) -> PackedByteArray:
 			var ground := str(s.tile(at).get("ground",""))
 			_tiles[i] = 2 if ground=="water" else 1 if s.blocked(at) else 3 if ground=="road" else 4 if ground=="hazard" else 0
 	for i in 81: out[20+i]=_tiles[i]
+	var soonest := INF
+	if _armed:
+		out[CUE] = CUE_TAG
+		out[CUE+1] = _mend_window(s)
 	for mob: Dictionary in s.battle.get("mobs",[]):
 		if out[10]>=8: break
 		if mob.hp<=0 or not mob.active or mob.get("fleeing",false) or s.pos.distance_to(mob.p)>5.0: continue
 		_place(out,115+4*out[10],mob.p-Vector2(origin))
 		out[10]+=1
+		# The warning tracks a particular visible slot on this survey only.
+		# A closer creature can be less urgent than one about to strike.
+		var tell := float(mob.get("tell",0.0))
+		var duration := float(mob.get("tell_total",0.0))
+		if _armed and tell>0 and tell<soonest and duration>=tell and is_finite(duration) and mob.get("stun",0.0)<=0:
+			soonest = tell
+			out[CUE+2] = out[10]
+			out[CUE+3] = 2 if mob.get("line",false) else 3 if mob.get("role","")=="slam" else 1
+			out[CUE+4] = clampi(ceili(255.0*tell/duration),1,255)
 		if out[Result.CAST] in [Result.CHARGING,Result.HIT] and mob.get("id","")==_ally.cast_result.target:
 			out[Result.SLOT] = out[10]
 	return out

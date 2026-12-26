@@ -21,15 +21,23 @@ func key(code: Key) -> void:
 		Input.flush_buffered_events()
 		await frames(1)
 func finger(action: String) -> void:
+	var box:=game.touch.button_rect(action)
+	check(game.touch.is_visible_in_tree() and box.has_area(),"visible "+action)
+	await press_at(box)
+func press_at(box:Rect2)->void:
+	if not box.has_area():return
 	for down: bool in [true,false]:
 		var event := InputEventScreenTouch.new()
 		event.index = 73
 		event.pressed = down
-		event.position = game.touch.button_rect(action).get_center()
+		event.position = box.get_center()
 		root.push_input(event,true)
 		Input.flush_buffered_events()
 		await frames(1)
 func _initialize() -> void:
+	if not OS.get_user_data_dir().contains("EDILAS_QA_"):
+		quit(2)
+		return
 	_run.call_deferred()
 func _run() -> void:
 	game.testing = true
@@ -50,7 +58,8 @@ func _run() -> void:
 		game._target()
 		game._render(0.0)
 		check(game.target.get("id") == "mine_valve_0","nearest valve targeted")
-		check(game.hud._prompt.text.contains("Left valve"),"valve named in visible prompt")
+		check(game.hud._prompt.accessibility_name.contains("Left valve"),"accessible valve name")
+		check(game.touch.hearth_label.contains("Left valve") and "interact" in game.touch.visible_ids(),"valve named in action ring")
 		var before: int = puzzle._read(s)
 		await key(KEY_E)
 		check(puzzle._read(s) != before,"keyboard E operates real valve")
@@ -78,13 +87,28 @@ func _run() -> void:
 			if found: break
 		check(found,"reachable point with multiple candidates exists")
 		if found:
-			var original: String = game.target.id
+			game._render(.016)
+			var original:Dictionary=game.target
+			var second:Dictionary=game.targets[1]
+			var prior_state:int=puzzle._read(s)
 			await finger("next")
-			check(game.target.id != original,"touch Next cycles candidates")
+			await frames()
+			var picker:=game.nearby
+			check(picker.is_visible_in_tree() and picker.index==0,"open named mine targets")
+			if picker.visible:
+				check(picker.items[0].anchor==original,"first target matches valve prompt")
+				await press_at(picker._cycle.get_global_rect())
+				check(picker.index==1 and picker.items[1].anchor==second,"touch Next cycles candidates")
+				check(picker.confirm.text.contains(second.name),"confirmation names mine object")
+				check(puzzle._read(s)==prior_state and game.target==original,"preview does not operate a valve")
+				await press_at(picker._close.get_global_rect())
+				await frames()
+				check(not game.paused() and game.target==original,"Cancel restores selected mine target")
 		# Visit the shrine directly and verify the accessible fallback through Use.
 		s.pos = Vector2(shrine.p)
 		game._last_cell = Vector2i.MAX
 		game._target()
+		game._render(.016)
 		check(game.target.get("id") == "shrine","shrine targeted at its location")
 		if game.target.get("id") == "shrine":
 			await finger("interact")

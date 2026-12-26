@@ -3,6 +3,7 @@ extends RefCounted
 ## A permanent player flag is a site. Its ledger first exists when a player
 ## explicitly staffs it. Looking at a map never creates inhabitants or goods.
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const Stock = preload("res://craft/stock.gd")
 const Market = preload("res://community/market.gd")
 const Encounters = preload("res://combat/encounters.gd")
@@ -361,10 +362,11 @@ static func act(s: State, p: PackedStringArray) -> String:
 		"collect":
 			if site.goods.is_empty() and site.gold == 0:
 				return ""
-			if not s.trade({},site.goods,site.gold):
+			if not Stock.trade(s,{},site.goods,site.gold,Food.receipt(s.day,site,site.goods)):
 				s.notify("Make space first. Goods remain in stores.")
 				return ""
 			s.notify("Claimed %d goods and %dg." % [_size(site.goods),site.gold])
+			site.erase("food_lots")
 			site.goods = {}
 			site.gold = 0
 			s.sound("loot")
@@ -376,9 +378,11 @@ static func act(s: State, p: PackedStringArray) -> String:
 			if _size(site.goods) + amount > STORE_LIMIT:
 				s.notify("Not enough room for the full deposit.")
 				return ""
+			var received := Food.receipt(s.day,s.flags,{item:amount})
 			if not s.trade({item:amount},{}):
 				s.notify("The full deposit must be in your pack.")
 				return ""
+			Food.credit(site,received)
 			site.goods[item] = int(site.goods.get(item,0)) + amount
 			s.notify("Stored %d %s for the refuge." % [amount,item])
 		"treat":
@@ -495,12 +499,14 @@ static func _produce(s: State, site: Dictionary, c: Dictionary) -> void:
 		amount = maxi(0, amount - clampi(int(site.get("damage",0)),0,3))
 		amount = mini(amount,STORE_LIMIT - _size(site.goods))
 		if amount > 0:
+			Food.credit(site,Food.receipt(s.day,{},{job:amount}))
 			site.goods[job] = int(site.goods.get(job,0)) + amount
 			output += amount
 	var item: String = site.route
 	var income := 0
 	if level >= 2 and item != "" and site.goods.get(item,0) > 0:
 		income += _route_price(s,site,item)
+		Food.debit(site,{item:1})
 		site.goods[item] -= 1
 		if site.goods[item] == 0:
 			site.goods.erase(item)

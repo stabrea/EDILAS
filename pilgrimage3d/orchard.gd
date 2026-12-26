@@ -13,6 +13,7 @@ static var _bare: ArrayMesh
 static var _single: ArrayMesh
 var _branches: Dictionary = {}
 var _fall: Array[MeshInstance3D] = []
+var _grove := preload("res://pilgrimage3d/coppice.gd").new()
 var _state := 0
 var _cell := Vector2i.MAX
 var _count := -1
@@ -72,6 +73,7 @@ func _scan(s: State,objects: Dictionary) -> void:
 			_branches.erase(p)
 
 func sync(s: State,objects: Dictionary,reduced: bool,camera: Camera3D,hero: Node3D = null) -> void:
+	_grove.sync(s,objects,self,reduced)
 	var orchard := s.mode=="field"
 	visible = orchard
 	if not orchard:

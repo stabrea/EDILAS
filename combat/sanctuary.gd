@@ -25,8 +25,25 @@ static func breached(s: State) -> bool:
 static func inside(p: Vector2) -> bool:
 	return p.length_squared() < RADIUS*RADIUS
 
+static func district(s: State, point: Vector2) -> bool:
+	# Cover the bend between the orchard and the southernmost Northgate paving.
+	if s.flags.get("northgate_life",false) and Rect2(-8.5,-9.,1.,2.5).has_point(point):return true
+	if s.flags.get("southbank",false) and preload("res://world/southbank.gd").warded(point):return true
+	return s.flags.get("northgate",false)==true and Rect2(preload("res://community/northgate.gd").bounds(s)).has_point(point)
+
+static func warded(s: State, point: Vector2) -> bool:
+	return inside(point) or district(s,point)
+
+static func outside(s: State, point: Vector2) -> bool:
+	return point.length_squared()>=ESCAPE*ESCAPE and not district(s,point)
+
 static func protected_at(s: State, point: Vector2) -> bool:
-	return s.mode == "field" and inside(point) and (point.length_squared() < HEART*HEART or not breached(s))
+	return s.mode == "field" and warded(s,point) and (point.length_squared() < HEART*HEART or not breached(s))
+
+# Impact can precede the AI's turn on the very tick when the lamps relight.
+# Check both positions now, then respect the retreat until it has finished.
+static func can_target(s: State, mob: Dictionary) -> bool:
+	return mob.hp > 0 and not mob.get("fleeing",false) and not protected_at(s,mob.p) and not protected_at(s,s.pos)
 
 static func cancel(mob: Dictionary) -> void:
 	mob.active = false
@@ -37,7 +54,7 @@ static func cancel(mob: Dictionary) -> void:
 	mob.target = mob.p
 	mob.radius = 0.0
 
-# Search once on retreat. A 25×25 patch is the entire search space, including
+# Search once on retreat. Search the ward and its northern extension, including
 # buildings, water and player construction. Store only the remaining waypoints.
 static func _exit_path(s: State, start: Vector2) -> Array[Vector2i]:
 	var origin := Vector2i(start.round())
@@ -48,7 +65,7 @@ static func _exit_path(s: State, start: Vector2) -> Array[Vector2i]:
 	while cursor < queue.size():
 		var here := queue[cursor]
 		cursor += 1
-		if here.length_squared() >= ESCAPE*ESCAPE:
+		if outside(s,Vector2(here)):
 			while here != origin:
 				path.append(here)
 				here = parent[here]
@@ -94,19 +111,24 @@ static func retreat(s: State, mob: Dictionary, dt: float) -> bool:
 	if s.mode != "field":
 		return false
 	var p: Vector2 = mob.p
-	if mob.get("fleeing",false) and p.length_squared() >= ESCAPE*ESCAPE:
+	if mob.get("fleeing",false) and outside(s,p):
 		mob.erase("fleeing")
 		mob.erase("ward_path")
 		mob.erase("ward_retry")
-		if inside(mob.home):
+		if warded(s,mob.home):
 			mob.home = p
 	if mob.get("fleeing",false) or protected_at(s,p):
 		if not mob.get("fleeing",false):
 			FX.text(s,p,"Repelled",FX.SUN)
+		# Clear pending damage rather than storing a lethal tick for the exit.
+		# Root and stun still expire on the ordinary movement clock.
+		mob.poison = 0.0
+		if mob.has("bleed"): mob.bleed = 0.0
+		if mob.has("spirit_count"): mob.spirit_count = 0
 		mob.fleeing = true
 		_run(s,mob,dt)
 		return true
-	var weakened := inside(p)
+	var weakened := warded(s,p)
 	if weakened and not mob.get("warded",false):
 		FX.text(s,p,"Ward · Weakened",FX.SUN)
 		var night := s.day - int(s.minute < 360)

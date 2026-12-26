@@ -24,7 +24,15 @@ static func receipt(s: State, p: Vector2i, source: String, goods: Dictionary) ->
 	var events: Array = s.get_meta(HAUL,[])
 	if events.size()>=3:
 		events.pop_front()
+	# Capture the physical direction at contact, before the character
+	# can turn, the camera can orbit or the last timber frame can expire.
+	var direction:=s.pos.direction_to(Vector2(p))
+	var cut:Dictionary=s.get_meta(&"timber_action",{})
+	var felling:bool=source=="tree" and cut.get("p")==p and cut.get("direction") is Vector2
+	if felling:direction=cut.direction
+	if direction.is_zero_approx():direction=Vector2.DOWN
 	events.append({"p":p,"kind":source,"items":goods.duplicate(),"time":s.elapsed,
+		"direction":direction.normalized(),"felling":felling,
 		"mode":s.mode,"place":s.place,"floor":s.floor_no,"day":s.day})
 	s.set_meta(HAUL,events)
 
@@ -102,7 +110,9 @@ static func harvest(s: State, p: Vector2i, id: String) -> Dictionary:
 			if region == 6 or (region == 1 and luck % 4 == 0):
 				loot["essence"] = 1
 		"ore":
-			loot["ore"] = 2 + extra
+			# The pick changes only ore, once per outcrop. Keep broad
+			# gathering bonuses available to every profession.
+			loot["ore"] = 2 + mini(8,extra + int(s.count("prospector_pick") > 0))
 			loot["stone"] = 2
 			if s.mode == "dungeon" or region >= 2 or luck % 5 == 0:
 				loot["crystal"] = 1

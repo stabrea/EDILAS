@@ -7,12 +7,12 @@ class FaultArchive extends "res://core/archive.gd":
 	var fault_slot := 0
 	var writes := 0
 
-	func write(state: State) -> bool:
+	func write(state: State, empty_only: bool = false) -> bool:
 		writes += 1
 		if state.slot == fault_slot:
 			error = "Check available storage."
 			return false
-		return super.write(state)
+		return super.write(state,empty_only)
 
 var game := Game.new()
 var checks := 0

@@ -2,12 +2,14 @@ extends Node3D
 ## The Valehart faces local +Z. The saddle point and feet are in mount space.
 class Valehart extends Node3D:
 	const Ink = preload("res://pilgrimage3d/figure_mesh.gd")
-	const COATS := [["af512e","632d2a","f9dda9"],["e7e7dc","667497","fff4d6"],["d68b31","793d29","ffeab7"]]
-	const HORN := "59404a"
+	const Shape = preload("res://pilgrimage3d/valehart_mesh.gd")
 	const GOLD := "ffcc66"
 	const BUD := "68ecff"
 	const LEATHER := "593229"
-	const HOOF := "322638"
+	const LENGTH := 0.35
+	const ANKLE := 0.087
+	const HIP := 0.792
+	const REST := [.019,-.021,-.044,-.009]
 	static var _models := {}
 	var seat := Vector3(0,1.15,0)
 	var _coat := -1
@@ -19,6 +21,18 @@ class Valehart extends Node3D:
 	var _saddle: MeshInstance3D
 	var _upper: Array[MeshInstance3D] = []
 	var _lower: Array[MeshInstance3D] = []
+	var _feet: Array[MeshInstance3D] = []
+	var _crown: MeshInstance3D
+	var _browse := 0.0
+	var _attention := 0.0
+	var _tick := -1.0
+	var _last_track:=Vector3.INF
+	var _cycle:=0.
+	var _last_gait:=""
+	const TROT_REACH:=.405
+	const WALK_REACH:=.316
+	const TROT_SWING:=.49
+	const WALK_SWING:=.39
 
 	func _joint(parent: Node3D, label: String, at: Vector3, key: String) -> MeshInstance3D:
 		var part := MeshInstance3D.new()
@@ -37,144 +51,94 @@ class Valehart extends Node3D:
 		if is_instance_valid(_trunk): _trunk.free()
 		_upper.clear()
 		_lower.clear()
+		_feet.clear()
 		_trunk = _joint(self,"Barrel",Vector3.ZERO,"barrel")
 		_neck = _joint(_trunk,"Neck",Vector3(0,0.92,0.399),"neck")
 		_face = _joint(_neck,"Head",Vector3(0,0.522,0.354),"head")
+		_crown = _joint(_face,"Crown",Vector3.ZERO,"crown")
 		_ears = _joint(_face,"Ears",Vector3(0,0.08,-0.07),"ears")
 		_tail = _joint(_trunk,"Tail",Vector3(0,0.96,-0.647),"tail")
 		_saddle = _joint(_trunk,"Tack",Vector3.ZERO,"tack")
 		for i: int in 4:
 			var side := -1 if i%2==0 else 1
-			var limb := _joint(_trunk,"Leg%d"%i,Vector3(0.161*side,0.79,0.408 if i<2 else -0.43),"fore" if i<2 else "haunch")
+			var limb := _joint(_trunk,"Leg%d"%i,Vector3(0.15*side,HIP,0.419 if i<2 else -0.44),"fore" if i<2 else "haunch")
 			_upper.append(limb)
-			_lower.append(_joint(limb,"Pastern",Vector3(0,-0.395,0),"shin"))
+			_lower.append(_joint(limb,"Pastern",Vector3(0,-0.365 if i<2 else -0.395,0),"shin"))
+			_feet.append(_joint(_lower[i],"Hoof",Vector3.DOWN*LENGTH,"hoof"))
 		pose(0,0,"idle")
 
 	func pose(t: float,stride: float,action: String) -> void:
 		if _coat<0: configure(0)
 		var gait := clampf(stride,0,1) if action in ["walk","ride"] else 0.0
-		var beat := t*(8.9 if action=="ride" else 5.65)
-		var chew := 1.0 if action=="graze" else 0.0
-		var hello := 1.0 if action=="greet" else 0.0
+		var trot:=action=="ride"
+		var delta:=maxf(0.0,t-_tick)
+		# During support each hoof sweeps back exactly twice its reach.
+		# Clock the leg cycle by travel, including slowed/analog movement.
+		# Keep the same clock during pauses, and reset across discontinuities.
+		var distance:=position.distance_to(_last_track) if _last_track.is_finite() else 0.
+		if _last_gait!=action or t<_tick or distance>1.5:
+			_cycle=.08
+		elif gait>0. and delta>0.:
+			var reach:=(TROT_REACH if trot else WALK_REACH)*gait*maxf(scale.z,.1)
+			var support:=1.-(TROT_SWING if trot else WALK_SWING)
+			# A stationary pose preview can request a gait without translating.
+			var cycles:=distance*support/(2.*reach) if distance>0. else delta*(8.9 if trot else 5.65)/TAU
+			_cycle=fposmod(_cycle+cycles,1.)
+		_last_gait=action
+		_last_track=position
+		var beat:=_cycle*TAU
+		var ease:=1.0 if _tick<0 or t<_tick or delta>0.45 else 1.0-exp(-delta*5.7)
+		_tick=t
+		_browse=lerpf(_browse,1.0 if action=="graze" else 0.0,ease)
+		_attention=lerpf(_attention,1.0 if action=="greet" else 0.0,ease)
+		var chew:=_browse
+		var hello:=_attention
 		var breath := sin(t*2.21)
 		var bob := gait*(0.019*cos(2*beat)-0.01)+0.006*breath-0.024*chew
 		_trunk.position.y = bob
 		_saddle.visible = action=="ride"
 		seat = Vector3(0,1.15+bob,0)
-		var nod := 0.056*sin(t*1.62)+0.095*gait*sin(beat*2)
-		_neck.rotation = Vector3(1.68*chew-0.125*hello+nod,0.12*sin(t*1.21)*(1.0-gait),0.022*breath)
-		_face.rotation = Vector3(-0.84*chew+0.173*hello*sin(4.1*t)-nod*0.46+chew*0.047*sin(8.7*t),0.19*sin(t*1.82)*(1.0-gait),0.056*breath)
-		_ears.rotation = Vector3(0.07*breath+0.36*hello-0.22*gait,0.38*pow(maxf(0.0,sin(t*4.87)),9),0.062*sin(t*2.9))
-		_tail.rotation = Vector3(0.41*gait+0.08*breath,0.12*sin(beat),0.25*sin(2.44*t)+0.15*sin(beat)*gait)
-		# Each diagonal pair shares its ground beat. A planted foot sweeps
-		# back while the opposite leg lifts and folds through the knee.
-		for i: int in 4:
-			var phase := beat+(PI if i in [1,2] else 0.0)
-			if action=="walk" and i>=2: phase += 1.2
-			var lift := maxf(0.0,sin(phase))*gait
-			var forward := -cos(phase)*gait*0.245+(0.067 if i<2 else -0.066)
-			var rise := (0.696 if i<2 else 0.709)+bob-lift*0.149
-			var length := clampf(Vector2(rise,forward).length(),0.44,0.7649)
-			var knee := acos(clampf((length*length-0.395*0.395-0.37*0.37)/(2*0.395*0.37),-1,1))
-			var swing := atan2(-forward,rise)
-			knee *= 1 if i<2 else -1
-			_upper[i].rotation.x = swing-atan2(0.37*sin(knee),0.395+0.37*cos(knee))
-			_lower[i].rotation.x = knee
+		var nod := (0.056-0.037*chew)*sin(t*1.62)+0.052*gait*sin(beat*2)
+		_neck.rotation = Vector3(1.635*chew-0.125*hello+nod,0.12*sin(t*1.21)*(1.0-gait),0.022*breath)
+		_face.rotation = Vector3(-0.803*chew+0.072*hello*sin(4.1*t)-nod*0.46+chew*0.047*sin(8.7*t),0.19*sin(t*1.82)*(1.0-gait),0.056*breath)
+		_ears.rotation = Vector3(0.07*breath+0.36*hello-0.22*gait,0.17*pow(maxf(0.0,sin(t*4.87)),9),0.062*sin(t*2.9))
+		_tail.rotation = Vector3(0.41*gait+0.08*breath,0.12*lerpf(sin(t*5.65),sin(beat),gait),0.25*sin(2.44*t)+0.15*sin(beat)*gait)
+		# A four-beat walk shortens into a diagonal trot under the saddle.
+		for i:int in 4:
+			var offset:=PI if i in [1,2] else 0.0
+			if i>=2 and action=="walk":offset+=PI*.5
+			_step(i,fposmod(beat+offset,TAU)/TAU,gait,bob,action=="ride")
+
+	func _step(i:int, phase:float, gait:float, bob:float, riding:bool) -> void:
+		var fore:=i<2
+		var swing:=TROT_SWING if riding else WALK_SWING
+		var u:=minf(1.0,phase/swing)
+		var support:=maxf(0.0,(phase-swing)/(1.0-swing))
+		var travel:=(2.0*smoothstep(0,1,u)-1.0 if phase<swing else 1.0-2.0*support)
+		var lift:=maxf(0.0, sin(u*PI))*gait
+		var span:=travel*gait*(TROT_REACH if riding else WALK_REACH)
+		var root:=_upper[i]
+		var limb:float=-_lower[i].position.y
+		var offset:float=REST[i]*(1.0-gait)
+		var forward:=offset+span*.78
+		var rise:=HIP+bob-ANKLE-lift*(.151 if riding else .104)
+		var reach:=limb+LENGTH-.0005
+		rise=minf(rise,sqrt(reach*reach-forward*forward))
+		root.position.y=rise+ANKLE+lift*(.151 if riding else .104)-bob
+		root.position.z=(.419 if fore else -.44)+span*.22
+		var d2:=rise*rise+forward*forward
+		var knee:=acos(clampf((d2-limb*limb-LENGTH*LENGTH)/(2*limb*LENGTH),-1,1))
+		knee*=1.0 if fore else -1.0
+		root.rotation.x=atan2(-forward,rise)-atan2(LENGTH*sin(knee),limb+LENGTH*cos(knee))
+		_lower[i].rotation.x=knee
+		_feet[i].rotation.x=-root.rotation.x-knee+.46*lift*cos(u*PI)
 
 	static func _build_model(index: int) -> Dictionary:
-		var shade: String = COATS[index][0]
-		var dark: String = COATS[index][1]
-		var light: String = COATS[index][2]
-		var m := Ink.new()
-		var kit := {}
-		m.oval(Vector3(0,0.84,-0.009),Vector3(0.263,0.256,0.681),shade,10,5)
-		m.oval(Vector3(0,0.815,-0.435),Vector3(0.297,0.265,0.298),shade,10,5)
-		m.oval(Vector3(0,0.826,0.405),Vector3(0.251,0.284,0.268),shade,10,5)
-		m.oval(Vector3(0,0.81,0.533),Vector3(0.161,0.213,0.154),light,8,4)
-		for s: float in [-1.0,1.0]:
-			for i: int in 10:
-				var angle := (0.13 if i>=5 else 0.54)+0.08*(i%5)
-				var z := -0.571+0.074*(i%5)+0.037*floori(i/5.0)
-				var r := sqrt(1.0-pow((z+0.435)/0.298,2))
-				var p := Vector3(s*r*0.297*cos(angle),0.815+r*0.265*sin(angle),z)
-				var normal := (p-Vector3(0,0.815,-0.435)).normalized()
-				var peak := p+normal*0.016
-				var wide := normal.cross(Vector3.UP).normalized()
-				var tall := normal.cross(wide)
-				var radius := 0.043 if index==2 else 0.028
-				for k: int in 6:
-					var a := Vector2.from_angle(k*TAU/6)
-					var b := Vector2.from_angle((k+1)*TAU/6)
-					m.tri(peak,p+(wide*a.x+tall*a.y)*radius,p+(wide*b.x+tall*b.y)*radius,Color(light))
-		kit.barrel = m.finish()
-		m.tube([Vector3.ZERO,Vector3(0,0.194,0.152),Vector3(0,0.45,0.282),Vector3(0,0.538,0.352)],[0.228,0.205,0.123,0.104],Color(shade),10)
-		m.tube([Vector3(0,-0.08,0.197),Vector3(0,0.116,0.321),Vector3(0,0.423,0.395)],[0.111,0.092,0.052],Color(light),8)
-		for i: int in 7:
-			var root := Vector3(0,0.592-i*0.071,0.218-i*0.064)
-			m.rod(root,root+Vector3(0.043*sin(i*2),-0.107,-0.139),0.083,0.006,dark,4)
-		m.tube([Vector3(-0.17,0.315,0.214),Vector3(-0.139,0.252,0.336),Vector3(0,0.166,0.433),Vector3(0.139,0.252,0.336),Vector3(0.17,0.315,0.214)],[0.022],Color(LEATHER),5)
-		m.box(Vector3(0,0.15,0.446),Vector3(0.081,0.081,0.028),GOLD,Vector3(0,0,PI/4))
-		m.box(Vector3(0,0.15,0.465),Vector3(0.049,0.049,0.015),BUD,Vector3(0,0,PI/4))
-		kit.neck = m.finish()
-		_build_face(m,shade,dark,light)
-		var head := m.finish()
-		# Blue light reflects most strongly off the cool antler tips.
-		var tip_light := head.surface_get_material(0).duplicate() as StandardMaterial3D
-		tip_light.emission_enabled = true
-		tip_light.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-		tip_light.emission = Color("2078ff")
-		tip_light.emission_energy_multiplier = 0.26
-		head.surface_set_material(0,tip_light)
-		kit.head = head
-		for side: float in [-1.0,1.0]:
-			var base := Vector3(0.102*side,0,0)
-			var tip := Vector3(0.279*side,0.167,-0.058)
-			m.tube([base,base.lerp(tip,0.55),tip],[0.033,0.061,0.005],Color(dark),6)
-			m.rod(base.lerp(tip,0.35)+Vector3.BACK*0.045,tip+Vector3.BACK*0.007,0.026,0.004,"edb293",5)
-		kit.ears = m.finish()
-		m.tube([Vector3.ZERO,Vector3(0,-0.089,-0.158),Vector3(0,-0.339,-0.217),Vector3(0,-0.538,-0.23),Vector3(0,-0.637,-0.321)],[0.051,0.064,0.092,0.055,0.004],Color(dark),8)
-		m.rod(Vector3(0,-0.298,-0.277),Vector3(0,-0.613,-0.34),0.041,0.005,light)
-		kit.tail = m.finish()
-		for fore: bool in [true,false]:
-			m.tube([Vector3.UP*0.11,Vector3.DOWN*0.052,Vector3.DOWN*0.259,Vector3.DOWN*0.399],[0.074,0.1 if fore else 0.129,0.073,0.048],Color(shade),7)
-			m.oval(Vector3(0,-0.383,0),Vector3(0.057,0.077,0.058),dark,6,3)
-			kit["fore" if fore else "haunch"] = m.finish()
-		m.rod(Vector3.ZERO,Vector3.DOWN*0.286,0.047,0.034,dark,6)
-		m.rod(Vector3.DOWN*0.234,Vector3.DOWN*0.345,0.039,0.05,light,6)
-		m.loft([[-0.448,0.069,0.086,0,0.027],[-0.423,0.066,0.084,0,0.024],[-0.349,0.052,0.057,0,0]],Color(HOOF),7)
-		kit.shin = m.finish()
+		var kit:=Shape.new().build(index)
+		var m:=Ink.new()
 		_build_saddle(m)
-		kit.tack = m.finish()
+		kit.tack=m.finish()
 		return kit
-
-	static func _build_face(m: Ink,shade: String,dark: String,light: String) -> void:
-		m.oval(Vector3(0,0.008,0.038),Vector3(0.163,0.183,0.221),shade,10,6)
-		m.tube([Vector3(0,-0.02,0.107),Vector3(0,-0.107,0.24),Vector3(0,-0.155,0.331)],[0.14,0.102,0.094],Color(shade),8)
-		m.oval(Vector3(0,-0.156,0.342),Vector3(0.113,0.085,0.098),dark,8,5)
-		m.oval(Vector3(0,-0.197,0.299),Vector3(0.091,0.058,0.098),light,7,3)
-		m.tube([Vector3(0,0.157,0.137),Vector3(0,0.051,0.253),Vector3(0,-0.081,0.36)],[0.054,0.035,0.015],Color(light),6)
-		for s: float in [-1.0,1.0]:
-			m.oval(Vector3(0.062*s,-0.135,0.419),Vector3(0.025,0.016,0.015),HOOF,5,2)
-			var eye := Vector3(0.119*s,0.021,0.168)
-			var gaze := Vector3(0.79*s,0.0,0.61)
-			m.oval(eye,Vector3(0.055,0.051,0.055),"342032",7,4)
-			m.oval(eye+gaze*0.026,Vector3.ONE*0.037,"e69243",7,3)
-			m.oval(eye+gaze*0.043,Vector3.ONE*0.028,"2a1c2b",6,3)
-			m.oval(eye+gaze*0.067+Vector3.UP*0.012,Vector3.ONE*0.012,"fffde7",5,2)
-			m.rod(eye+Vector3(0.045*s,0.058,-0.012),eye+Vector3(-0.042*s,0.071,0.035),0.018,0.008,light,5)
-			var foot := Vector3(s*0.106,0.142,-0.006)
-			var fork := Vector3(s*0.206,0.313,-0.127)
-			var reach := Vector3(s*0.339,0.427,-0.202)
-			var point := Vector3(s*0.391,0.61,-0.162)
-			m.tube([foot,fork,reach,point],[0.046,0.034,0.024,0.012],Color(HORN),7)
-			m.rod(foot,foot.lerp(fork,0.19),0.048,0.046,GOLD,7)
-			for tip: Vector3 in [Vector3(s*0.201,0.478,0.032),Vector3(s*0.471,0.532,-0.322),point]:
-				if tip!=point:
-					m.rod(fork if absf(tip.x)<0.3 else reach,tip,0.026,0.007,HORN,6)
-				m.oval(tip,Vector3(0.026,0.043,0.026),BUD,4,2)
-				m.rod(tip,tip+Vector3.UP*0.057,0.02,0.003,"e4ffff",4)
-		for i: int in range(-1,2):
-			m.rod(Vector3(0.044*i,0.159,0.069),Vector3(0.063*i,0.092,0.224),0.053,0.005,dark,5)
 
 	static func _build_saddle(m: Ink) -> void:
 		# Contour the blanket around the rib cage. A double gold border,
@@ -332,6 +296,7 @@ func sync(s: State,dt: float,quiet: bool,hero: Hero,menu_dt: float = 0.0) -> voi
 			continue
 		var hart := _animal(i)
 		var calf: bool = i==2 and not Stable.adult(h,i)
+		hart._crown.visible=not calf
 		hart.scale=Vector3.ONE*(0.48+0.14*h.growth if calf else 1.0)
 		var p: Vector2 = BERTHS[i]
 		var move := 0.0
@@ -373,17 +338,24 @@ func sync(s: State,dt: float,quiet: bool,hero: Hero,menu_dt: float = 0.0) -> voi
 		hart.position=Vector3(p.x,0,p.y)
 		hart.show()
 		hart.pose(t+0.85*i,move,act)
-		if act=="ride": _seat(hero,hart,move,t)
-		elif tending and i==h.get("chosen",-1) and care[1] in ["groom","feed","adopt"]:
+		var offer:bool=tending and i==h.get("chosen",-1) and care[1] in ["groom","feed","adopt"]
+		if act=="ride":
+			# Bend the neck toward the rider's free hand before fitting reins.
+			var reach:=sin(PI*clampf(_age/1.02,0.,1.)) if offer else 0.
+			hart._neck.rotation.y+=reach*.54
+			hart._face.rotation.y+=reach*.95
+			hart._face.rotation.x+=reach*.23
+			_seat(hero,hart,move,t,reach)
+		if offer:
 			_react(hart,hero,care[3])
 
 # The shadow stays at the hero's world origin. Only the skeleton moves up.
 # Each normal hero.pose() reconstructs these transforms on dismount.
-func _seat(hero: Hero, hart: Valehart, motion: float, t: float) -> void:
+func _seat(hero: Hero, hart: Valehart, motion: float, t: float, offer:float=0.) -> void:
 	hero._weapon.hide()
 	hero._root.position=hart.seat+Vector3(0,0.088,-0.034)
 	hero._root.rotation=Vector3.ZERO
-	hero._body.rotation=Vector3(0.07+0.13*motion,0.0,0.015*motion*sin(t*8.9))
+	hero._body.rotation=Vector3(0.07+0.13*motion+.15*offer,.16*offer,.015*motion*sin(t*8.9))
 	hero._head.rotation=Vector3(-0.08*motion,0.0,0.0)
 	hero._cape.rotation.x=0.78+0.36*motion
 	for i in 2:
@@ -394,6 +366,10 @@ func _seat(hero: Hero, hart: Valehart, motion: float, t: float) -> void:
 		hero._shoulders[i].rotation=Vector3(-0.53,0,0.07*side)
 		hero._elbows[i].rotation=Vector3(-1.1,-0.16*side,0)
 		hero._hands[i].rotation=Vector3.ZERO
+		if i==1:
+			hero._shoulders[i].rotation.x-=offer*.56
+			hero._elbows[i].rotation.x+=offer*.45
+			hero._hands[i].rotation.z+=offer*.45
 		_rein(i,hero._hands[i].global_transform*Vector3(0,-0.076,0),hart._face.global_transform*Vector3(side*0.141,-0.08,0.182))
 
 # A single shared curved strip is stretched between the actual grip and jaw

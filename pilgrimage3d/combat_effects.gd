@@ -31,7 +31,9 @@ func _init() -> void:
 	light.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	light.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	light.cull_mode = BaseMaterial3D.CULL_DISABLED
-	light.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	# Share the field's existing unshaded alpha shader. Opaque-only
+	# leaves transparent tells depth-tested without writing to depth.
+	light.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 	light.render_priority = 8
 	_surface.material_override = light
 	_surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -107,6 +109,11 @@ func _warning(m: Dictionary) -> void:
 		_strip(q+side,q-side,fill,fill,true)
 		for h: int in [-1,1]:
 			_line(p+side*h,q+side*h,0.055,HOT)
+			# A pair of fuses burns towards the locked endpoint. Keep the
+			# outer lane visible along the full swept collision segment.
+			if not _quiet:
+				var rail := side*h*.90
+				_line(p+rail,p.lerp(q,1.-remaining)+rail,.048,CORE)
 		var steps := maxi(1,floori(p.distance_to(q)/0.63))
 		for i: int in steps:
 			var apex := p.lerp(q,(i+0.55)/steps)
@@ -178,13 +185,12 @@ func _slash(f: Dictionary, age: float, tint: Color, heavy: bool) -> void:
 					var strand := edge+inward*w*(0.53+0.39*(band-3)+0.09*curl)+UP*w*0.22*curl
 					_strip(strand,strand+inward*(0.026*envelope),Color(core,fade),Color(thread,fade*0.73),i>0,stride)
 
-# Keep each glint broadside to the elevated view, even for near-vertical
-# strikes. Two tapered ends let a sliver dart out and fade from its tail.
-const VIEW_AXIS := Vector3(0.56,0.61,0.56)
-const ACROSS := Vector3(0.707107,0.0,-0.707107)
+# Keep thin glints broadside as the third-person camera orbits the fight.
+var _view_axis := Vector3(0.56,0.61,0.56)
+var _across := Vector3(0.707107,0.0,-0.707107)
 
 func _glint(a: Vector3, b: Vector3, width: float, base: Color, hot: Color) -> void:
-	var cross_axis := (b-a).cross(VIEW_AXIS).normalized() * width
+	var cross_axis := (b-a).cross(_view_axis).normalized() * width
 	var middle := a.lerp(b,0.63)
 	var n := _points.size()
 	_points.append(a)
@@ -202,7 +208,7 @@ func _glint(a: Vector3, b: Vector3, width: float, base: Color, hot: Color) -> vo
 	_faces.append(n+1)
 	_faces.append(n+3)
 
-func _impact(p: Vector3, tint: Color, age: float) -> void:
+func _impact(p: Vector3, tint: Color, age: float, impulse := Vector3.ZERO) -> void:
 	if _quiet:
 		_ring(p,0.19,0.04,tint,tint)
 		return
@@ -214,15 +220,18 @@ func _impact(p: Vector3, tint: Color, age: float) -> void:
 	var flash := Color(tint.lerp(Color.WHITE,0.77),tint.a)
 	if age < 0.41:
 		var burst := 1.0-smoothstep(0.0,0.41,age)
-		var axis := (UP+ACROSS*0.52).normalized()
-		var wing := (ACROSS-UP*0.36).normalized()
+		var axis := (UP+_across*0.52).normalized()
+		var wing := (_across-UP*0.36).normalized()
 		_glint(p-axis*0.37*burst,p+axis*0.55*burst,0.081*burst,tint,flash)
 		_glint(p-wing*0.40*burst,p+wing*0.26*burst,0.046*burst,tint,flash)
 	for i: int in 11:
 		var v := _circle[(i*13+3)%32]
 		var distance := 0.36+0.12*(i%5)
 		var ray := v*distance+UP*(0.17*float((5*i+1)%7)-0.17)
+		if not impulse.is_zero_approx():
+			ray = ray*.74+impulse*(.32+.09*(i%4))
 		var head := p+ray*(0.22+travel*0.78)-UP*0.47*age*age
+		if head.y<LEVEL: continue
 		var size := 1.0-0.56*age
 		var end := head-(ray-UP*0.66*age)*(0.36+0.11*(i%3))*size
 		_glint(end,head,(0.019+0.008*(i%3))*size,tone,flash)
@@ -231,6 +240,33 @@ func _impact(p: Vector3, tint: Color, age: float) -> void:
 			# No ring here: on the floor that would suggest a new hazard.
 			var at := Vector3(p.x,LEVEL-0.015,p.z)+v*(0.24+0.40*travel)
 			_line(at-v*0.18*size,at,0.039*size,Color(tone,0.75*tint.a),0.1)
+
+# Keep the impact on the original flank, including a killing strike and a
+# shove. A low slime and an antlered deer have different centres of mass.
+const CHEST := {"Wild Wolf":.70,"Rot Wolf":.70,"Ember Wolf":.70,"Phase Stalker":.70,
+	"Corrupted Deer":.99,"Corrupted Rabbit":.39,"Blighted Bear":.87}
+
+func _contact(f: Dictionary, age: float, tint: Color) -> void:
+	if not f.has("axis"):
+		_impact(_at(f.p,.86),tint,age)
+		return
+	var size := 1.42 if f.titan else 1.
+	var height := float(CHEST.get(f.species,HEIGHT.get(f.kind,1.75)*.52))
+	var direction := _at(f.axis,0.)
+	var at := _at(f.p,height*size)-direction*minf(.24,height*.43)*size
+	_impact(at,tint,age,direction*f.force)
+	if _quiet: return
+	var seconds := float(f.life)-float(f.time)
+	if CHEST.has(f.species):
+		_drops(at,f.axis,seconds)
+	elif f.kind=="slime":
+		# Gel leaves short, heavy beads instead of mammal wounds.
+		var gel := Color("86d756" if f.species=="Green Slime" else "ff742c",tint.a)
+		for i in 6:
+			var v: Vector3 = direction.rotated(UP,1.38*sin(i*2.4))*(1.65+.37*i)*f.force+UP*(1.97-.32*i)
+			var pt: Vector3 = at+v*seconds-UP*(4.9*seconds*seconds)
+			var r := (.038+.012*(i%3))*(1.-age*.62)
+			_kite(pt-UP*r,pt,pt+UP*r,_across*r*.81,gel)
 
 func _bolt(f: Dictionary, age: float, tint: Color) -> void:
 	# Hitscan in the simulation. The streak collapses toward the point of
@@ -401,8 +437,26 @@ func _combatant(m: Dictionary) -> void:
 			_line(center+ray,center+UP*0.25,0.11,FX.ROOT,0.08)
 			_line(center+ray,center-UP*0.25,0.11,FX.ROOT,0.08)
 
+# Short ballistic drops on a living target. Only the existing injury clock
+# drives this batch. A blocked or entirely absorbed hit never starts it.
+func _drops(origin: Vector3, facing: Vector2, elapsed: float) -> void:
+	if _quiet or elapsed<0.0 or elapsed>=0.16:return
+	var sight:=facing.angle()
+	for i in range(6):
+		var dir:=_dir(sight+sin(i*2.4)*.94)
+		var velocity:=dir*(1.15+.32*i)+UP*(1.36-.31*i)
+		var point:=origin+velocity*elapsed-UP*(4.9*elapsed*elapsed)
+		var tail:=point-(velocity-UP*(9.8*elapsed))*.021
+		var alpha:=.87*(1.0-smoothstep(.072,.16,elapsed))
+		var shade:=Color("ac2435" if i%2==0 else "651524",alpha)
+		_line(point,tail,.032+.004*(i%3),shade,.16)
+
 func sync(s: State, reduced: bool) -> void:
 	_quiet = reduced
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if camera:
+		_view_axis = camera.global_basis.z
+		_across = camera.global_basis.x
 	if _batch.get_surface_count():
 		_batch.clear_surfaces()
 	_points.clear()
@@ -427,7 +481,7 @@ func sync(s: State, reduced: bool) -> void:
 		var tint := Color(f.hue,minf(1.0,(1.0-age)*3.0))
 		match f.style:
 			"arc": _slash(f,age,tint,b.get("heavy",false))
-			"spark": _impact(_at(f.p,0.86),tint,age)
+			"spark": _contact(f,age,tint)
 			"bolt": _bolt(f,age,tint)
 			"burst":
 				var radius: float = f.radius*(1.0 if _quiet else 1.0-0.65*(1.0-age)*(1.0-age))
@@ -438,6 +492,15 @@ func sync(s: State, reduced: bool) -> void:
 					var gem := _at(Vector2(f.p).lerp(f.q,u),0.48+1.33*sin(PI*u))
 					_line(gem-UP*0.15,gem+UP*0.15,0.09,tint)
 					_line(gem-Vector3.RIGHT*0.12,gem+Vector3.RIGHT*0.12,0.07,CORE)
+	if not reduced:
+		if b.get("hurt",0.0)>0.0:
+			var injury: Dictionary = b.get("injury",{})
+			_drops(_at(injury.get("point",s.pos),.96),injury.get("axis",-s.facing),.20-float(b.hurt))
+		for mob: Dictionary in b.get("mobs",[]):
+			if mob.get("hurt",0.0)<=0.0 or s.pos.distance_squared_to(mob.p)>100:continue
+			# Legacy and companion injuries have no dedicated weapon event.
+			if CHEST.has(mob.name) and mob.age-mob.get("recoil",{}).get("age",-1.)>.23:
+				_drops(_at(mob.p,CHEST[mob.name]),s.pos.direction_to(mob.p),.16-float(mob.hurt))
 	# Put hostile warnings above glints and footprints in the same transparent batch.
 	for m: Dictionary in b.get("mobs",[]):
 		if s.pos.distance_squared_to(m.p)<256.0:

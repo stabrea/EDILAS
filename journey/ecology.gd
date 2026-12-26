@@ -65,8 +65,11 @@ func gather(s: State, p: Vector2i, id: String) -> String:
 	if id == "fish":
 		return Fishing.open(s,p)
 	var loot := Nodes.harvest(s,p,id)
-	if Nodes.collect(s,p,id,loot,8) and s.region == 1 and id in ["herb","mushroom"]:
-		s.exposure = maxf(0.0,s.exposure - 15.0)
+	if Nodes.collect(s,p,id,loot,8):
+		if id=="tree":
+			preload("res://community/coppice.gd").cut(s,p)
+		elif s.region == 1 and id in ["herb","mushroom"]:
+			s.exposure = maxf(0.0,s.exposure - 15.0)
 	return ""
 
 func status(s: State) -> String:
@@ -112,7 +115,7 @@ func _guide(s: State) -> Dictionary:
 
 func _ward(s: State) -> Dictionary:
 	var rows: Array[Dictionary] = []
-	var body := "Clear the air for five tiles around you. Lasts until the third dawn. The sprout leaves buildings and paths intact."
+	var body := "Clear the air for five tiles around you. Fades at the start of day %d. The sprout leaves buildings and paths intact." % (s.day+3)
 	var reason := Pressure.ward_error(s)
 	if reason == "":
 		rows.append(s.row("plant","Plant here","Spend 2 herbs and 1 crystal.","herb"))
@@ -148,7 +151,7 @@ func panel(s: State, page: String) -> Dictionary:
 			body += "\n\nAt 100% exposure, " + ["Story mode prevents health loss.", "you lose 2 HP each second.", "you lose 4 HP each second."][s.difficulty]
 			return {"title":"Packing for the wild","body":body, "rows":[s.row("go:craft:bag","Open pack","","bag"),s.row("go:craft:recipes","Browse recipes","","craft"),s.row("back","Back to field guide")]}
 		"gather":
-			return {"title":"Gathering","body":"Stand beside a trunk and choose Chop tree once. Your field hatchet takes two swings. An equipped axe takes one. Move to stop. A prospector’s pick in your pack adds one item per haul.\n\nTrees take 8 stamina and grow back in 3 days. Outcrops take 10 and return in 2 days. Berry bushes take 4 and return in 2 days. Herbs and mushrooms take 3, a catch takes 6. All three return the next day.\n\nA full pack leaves the whole harvest in place.", "rows":[s.row("back","Back to field guide")]}
+			return {"title":"Gathering","body":"Stand beside a trunk and choose Chop tree once. Your field hatchet takes two swings. An equipped axe takes one. Move to stop. Carrying a prospector’s pick adds one ore per outcrop. It does not affect fishing or plants.\n\nTrees take 8 stamina and grow back in 3 days. Outcrops take 10 and return in 2 days. Berry bushes take 4 and return in 2 days. Herbs and mushrooms take 3, a catch takes 6. All three return the next day.\n\nA full pack leaves the whole harvest in place.", "rows":[s.row("back","Back to field guide")]}
 	if page.begins_with("fishnote:"):
 		var id := page.get_slice(":",1)
 		if Fishing.FISH.has(id):

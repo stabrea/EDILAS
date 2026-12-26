@@ -125,7 +125,9 @@ func scene_check(game: Session) -> void:
 	var b := volume._objects["bed"].node as MeshInstance3D
 	var midnight := b.mesh
 	expect(volume._objects[key].node.has_node("Glow"),"lit glass in actual room")
-	var light := Vector3(-3,1.45,-4)
+	var landing:=preload("res://pilgrimage3d/home_loft.gd").height(key) if game.s.flags.get("southbank",false) else 0.
+	expect(is_equal_approx(volume._objects[key].node.position.y,landing),"lamp stands on the landing")
+	var light := Vector3(-3,1.45+landing,-4)
 	expect(volume._warm.has(light),"lamp casts local light")
 	expect(field.project(Vector2(-5,-3)).x<root.get_visible_rect().size.x*.46,"quilt on visible side")
 	var before := game.s.elapsed

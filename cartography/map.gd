@@ -21,6 +21,7 @@ const PAN_KEYS := {KEY_LEFT:Vector2.LEFT, KEY_UP:Vector2.UP, KEY_RIGHT:Vector2.R
 
 var _chart := Chart.new()
 var _state: State
+var _north_up := false
 var _objective: String
 var _target: String
 var _font_scale := 1.0
@@ -74,8 +75,9 @@ func _visited() -> Dictionary:
 		return shadow.get("visited", {})
 	return _state.visited
 
-func open_map(s: State, world: RefCounted, target_id: String, objective: String, scale_factor: float) -> void:
+func open_map(s: State, world: RefCounted, target_id: String, objective: String, scale_factor: float, use_3d: bool = false) -> void:
 	_state = s
+	_north_up = use_3d
 	_objective = "Explore the Shadow World and find your way back." if s.mode == "shadow_field" else objective
 	_target = "" if s.mode == "shadow_field" else ("dungeon0" if target_id == "strata" else target_id)
 	_font_scale = clampf(scale_factor, 1.0, 2.0)
@@ -134,6 +136,12 @@ func _populate(world: World) -> void:
 		_sites.append(a)
 		_bounds = _bounds.expand(Vector2(a.p))
 	if _state.mode == "field":
+		for key: Variant in _state.visited:
+			if not (key is String or key is StringName) or not String(key).begins_with("wild:"):continue
+			var site := world.lookup(key)
+			if site.is_empty():continue
+			_sites.append(site)
+			_bounds = _bounds.expand(Vector2(site.p))
 		for p: Vector2i in _state.blocks:
 			if "flag" in _state.blocks[p]:
 				_sites.append({"id":"claim:%s" % str(p), "kind":"flag", "name":"Your settlement", "p":p})
@@ -294,7 +302,7 @@ func _sidebar() -> void:
 	var key: Array = [_state.get_instance_id(), _state.mode, _state.place, _state.floor_no,
 		_state.pos, _state.day, _state.minute, _state.weather, _visited().hash(),
 		_state.battle.get("aggro", false), _filter, _confirm, _objective, _target,
-		_pin(), _selected.get("id", ""), _choices.hash(), _input_mode, _help_open]
+		_pin(), _selected.get("id", ""), _choices.hash(), _input_mode, _help_open, _north_up]
 	if key == _sidebar_key:
 		return
 	_sidebar_key = key
@@ -438,6 +446,10 @@ func _bearing(direction: Vector2) -> String:
 
 func _basis() -> Transform2D:
 	if _field():
+		# Match the fixed compass and the rotating relief map's world north.
+		# The square keeps the same area per metre as the original diamond.
+		if _north_up:
+			return Transform2D.IDENTITY.scaled(Vector2.ONE * (34.0 * _scale))
 		return Transform2D(Vector2(34,17) * _scale, Vector2(-34,17) * _scale, Vector2.ZERO)
 	return Transform2D(Vector2(24,0) * _scale, Vector2(0,24) * _scale, Vector2.ZERO)
 
@@ -469,7 +481,15 @@ func _recenter() -> void:
 	if not _field():
 		_camera = Vector2.ZERO
 		var cells := Vector2(18, 14) if _state.mode == "room" else Vector2(34, 26)
-		if _state.place == "strata":
+		if _state.mode == "room" and not _chart.coverage.is_empty():
+			# Fit the terrain already surveyed, including shorelines and
+			# platforms which continue beyond the old room boundaries.
+			var extent := Rect2(Vector2.ZERO,Vector2.ZERO)
+			for p: Vector2i in _chart.coverage:
+				extent = extent.expand(Vector2(p))
+			cells = cells.max(extent.size+Vector2(2,2))
+			_camera = extent.get_center()
+		elif _state.place == "strata":
 			cells = Vector2(38, 32)
 		_scale = minf((_board.size.x - 80) / cells.x, (_board.size.y - 180) / cells.y) / 24.0
 	queue_redraw()

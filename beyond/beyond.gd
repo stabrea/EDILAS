@@ -172,7 +172,7 @@ func _feat(s: State, id: String) -> bool:
 		"guest": return s.social.get("inn",{}).get("rep",0) >= 10
 		"road":
 			for idx: int in 7:
-				if not s.visited.has("town%d" % idx):
+				if not s.visited.get("town%d" % idx,false):
 					return false
 			return true
 		"guide": return log.settled.size() == Book.SITES.size()
@@ -319,8 +319,10 @@ func panel(s: State, page: String) -> Dictionary:
 		"receipt":
 			title = log.receipt.get("title","Expedition")
 			body = log.receipt.get("body","")
-			if s.mode == "dungeon" and log.run.is_empty() and log.receipt.get("place","") == s.place:
-				if Courts.eligible(s,s.place) and Courts.outcome(s,s.place).is_empty() and s.near("stairs"):
+			# Reopening a historical receipt away from the landing must not
+			# silently bypass the pause menu's retreat confirmation.
+			if s.mode == "dungeon" and log.run.is_empty() and log.receipt.get("place","") == s.place and s.near("stairs"):
+				if Courts.eligible(s,s.place) and Courts.outcome(s,s.place).is_empty():
 					rows.append(s.row("page:court:"+s.place,"Seek an audience",Courts.THRONES[s.place].name))
 				rows.append(s.row("do:exit","Return to daylight"))
 		"jobs":

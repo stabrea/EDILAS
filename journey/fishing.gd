@@ -137,7 +137,7 @@ static func panel(s: State) -> Dictionary:
 	var title: String = FISH[cast.species][0]
 	var goal := _needed(cast.species)
 	if cast.progress >= goal:
-		return {"title":title, "body":"Still in the landing net. Make room, then return before dawn. Casting at a new pool releases this fish.", "rows":[s.row("line:land"+token,"Bring it in"),s.row("close","Leave it in the net")]}
+		return {"title":title, "body":"Still in the landing net. Make room, then return before midnight. Casting at a new pool releases this fish.", "rows":[s.row("line:land"+token,"Bring it in"),s.row("close","Leave it in the net")]}
 	var delta := _pull(s,cast)
 	var pull := "Holding steady" if delta==0 else ("Pulling away" if delta>0 else "Swimming closer")
 	var body := "%s (%+d)  ·  Stay between 1 and 7." % [pull,delta]
@@ -152,7 +152,7 @@ static func panel(s: State) -> Dictionary:
 		var row := s.row("line:"+cmd+token, move[0], "Line %d  ·  %s" % [tension,outcome])
 		row.risk = not valid
 		rows.append(row)
-	rows.append(s.row("close","Set down the rod","Return here before dawn to resume."))
+	rows.append(s.row("close","Set down the rod","Return here before midnight to resume."))
 	return {"title":title,"body":body,"rows":rows,"tension":[cast.line,cast.progress,goal]}
 
 static func log_panel(s: State) -> Dictionary:
@@ -163,4 +163,4 @@ static func log_panel(s: State) -> Dictionary:
 		if not record.is_empty():
 			suffix = "%d seen   ·   %d landed   ·   %d lost" % [record.seen,record.caught,record.lost]
 		rows.append(s.row("page:fishnote:" + id, FISH[id][0] + "   ·   " + suffix, FISH[id][1], "fish"))
-	return {"title":"Silas’s river notes", "body":"Watch for silver rings. Each pool refills at dawn. Rare fish may bring a crystal or a pinch of essence up from the bed.", "rows":rows}
+	return {"title":"Silas’s river notes", "body":"Watch for silver rings. Each pool refills at midnight. Rare fish may bring a crystal or a pinch of essence up from the bed.", "rows":rows}

@@ -26,7 +26,7 @@ func run() -> void:
 	if not scene_only and not OS.get_user_data_dir().contains("EDILAS_QA_"):
 		quit(2)
 		return
-	game.begin(1,1927,1)
+	game.begin(1,1927,1,null,false) # Exercise legacy roof material removal.
 	f.use_3d=true
 	root.add_child(f)
 	f.bind(game.world,null,game.combat,game.craft,game.puzzle,game.cache_collected)
@@ -58,7 +58,9 @@ func run() -> void:
 		check(scene.camera.size<wide,"close camera enlarges actors in "+str(place))
 		f.dungeon_zoom = 3.0
 		refresh()
-		for offset: Vector2 in [Vector2.ZERO,Vector2(1,-2),Vector2(-5,2)]:
+		var forward:Vector2=-scene._down
+		check(scene.camera.projection==Camera3D.PROJECTION_PERSPECTIVE,"true perspective")
+		for offset: Vector2 in [Vector2.ZERO,forward*2+scene._right,forward*5-scene._right*2]:
 			var world := game.s.pos+offset
 			var projected := f.project(world)
 			check(f.unproject(projected).distance_to(world)<0.0001,"camera inverse")
@@ -68,6 +70,8 @@ func run() -> void:
 			await RenderingServer.frame_post_draw
 			root.get_texture().get_image().save_png("res://evidence/scene-%s-%s-%d.png"%place)
 	game.move_to("field","",0,1,Vector2(-8,4))
+	game.s.facing=Vector2(-1,-1).normalized()
+	f.orbit.reset_view(true)
 	refresh()
 	check(f._scene._objects.has(Vector2i(-9,4)),"tree visible on approach")
 	var scene := f._scene

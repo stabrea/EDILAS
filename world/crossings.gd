@@ -16,7 +16,8 @@ const PLACES := {
 	"hours_palace":["Palace of Borrowed Hours","Ask Nerez what a second life costs.","mark"]
 }
 const STOPS := {
-	"moon_walk":[["ice_fault","Echo fault"],["veil_nest","Veilwing roost"],["lens_pole","Survey lens"]],
+	"moon_walk":[["ice_fault","Echo fault"],["veil_nest","Veilwing roost"],["lens_pole","Survey lens"],
+		["sunken_relay","Sunken relay"],["crown_arch","Crown of ice"]],
 	"bathhouse":[["cold_cistern","Rain cistern"],["shower","Cedar shower"],["linen_cupboard","Linen and herbs"]],
 	"clinic":[["ward_bed","Infirmary cot"],["clinic_desk","Clinic desk"],["apothecary","Apothecary"]],
 	"academy":[["practice","Training dummy"],["classmate","Tavi’s desk"],["blackboard","Arcane blackboard"]],
@@ -24,14 +25,19 @@ const STOPS := {
 	"beast_market":[["beast_healer","Jun, animal healer"],["beast_queen","Queen Ora"],["orchard_stall","Foxglove fruit stall"]],
 	"rainmarket":[["market_bakery","Mina’s bakery"],["market_bus","Toma’s bus stop"],["market_radio","Suri’s radio shop"]],
 	"skyline":[["research_lab","Dr. Mira Vale"],["tram","Skyline transit"],["diner","Brass Bun diner"]],
-	"starport":[["signal_array","Signal array"],["telescope","Grand refractor"],["shuttle","Lys and Orison shuttle"]],
+	"starport":[["signal_array","Signal array"],["telescope","Grand refractor"],["shuttle","Lys and Orison shuttle"],
+		["outer_shuttle","Shuttle berth"]],
 	"hours_palace":[["lender","The debt clock"],["demon_palace","Nerez, the Hour-Thief"],["lost","Book of lost hours"]]
 }
 const TARGETS := [Vector2i(-4,-2),Vector2i(0,-3),Vector2i(4,-2)]
 const SKIES := ["Haven orbit","Lys","Orison"]
 
 static func can_depart(s: State) -> bool:
-	return s!=null and s.mode=="field" and s.region==0 and s.hp>0 and s.pos.length_squared()<=144.0 and not s.battle.get("aggro",false)
+	if s==null or s.mode!="field" or s.region!=0 or s.hp<=0 or s.battle.get("aggro",false):return false
+	# Preserve the original centre and include the two new inhabited streets.
+	if s.pos.length_squared()<=144.0:return true
+	if s.flags.get("southbank",false) and preload("res://world/southbank.gd").warded(s.pos):return true
+	return s.flags.get("northgate_life",false)==true and Rect2(preload("res://community/northgate.gd").bounds(s)).has_point(s.pos)
 
 static func title(place: String) -> String:
 	if place=="moon_walk":return "Lys · Echo Basin"
@@ -40,6 +46,9 @@ static func title(place: String) -> String:
 static func station(s: State,id: String) -> String:
 	if s.mode!="room" or not STOPS.has(s.place) or not s.near(id):
 		return ""
+	if s.place=="skyline":
+		if not Transit.applies(s,id):return ""
+		if Transit.STOPS.has(id):return "go:expedition:"+id
 	for entry: Array in STOPS[s.place]:
 		if id==entry[0]:
 			if s.place=="bathhouse":return "go:bath:"+id
@@ -123,10 +132,12 @@ func panel(s: State,page: String) -> Dictionary:
 				body="The clock runs backwards. Each toll marks a life Nerez collected before its time."
 			"lost":
 				body="The ink forms a single instruction. A life borrowed here can be returned beneath the roots of Yggdrasil."
-			"shuttle":
+			"shuttle","outer_shuttle":
+				heading="Shuttle berth" if page=="outer_shuttle" else "Flight desk"
 				body="Now docked at "+SKIES[s.flags.get("sky_destination",0)]+"."
+				if page=="shuttle":body+=" Book here or follow the cyan bridge to board at the outer ring."
 				if s.flags.get("sky_destination",0)==1:
-					rows.append(s.row(stamp+"land","Land in Echo Basin","Investigate the call beneath the ice.","moon"))
+					rows.append(s.row(stamp+"land","Land in Echo Basin","Follow the call or cross the ridge to the sunken relay.","moon"))
 				for i: int in 3:
 					if i!=s.flags.get("sky_destination",0):
 						rows.append(s.row(stamp+"fly%d"%i,"Fly to "+SKIES[i],"View the sky and survey new signals","waystone"))
@@ -144,6 +155,11 @@ func panel(s: State,page: String) -> Dictionary:
 		if s.place=="beast_market":
 			body=Council.offer(s,page,rows,stamp,body)
 		if s.place=="skyline":
+			if Transit.STOPS.has(page):
+				heading="On the tram"
+				body=Transit.NAMES[page]+" · Choose your stop, or walk back out."
+			elif page=="tram":
+				body+="\nWalk up the brass steps to board the high line."
 			Transit.append(s,rows,page,stamp)
 			if page=="diner":
 				body=[
@@ -168,12 +184,12 @@ func act(s: State,id: String) -> String:
 		if row.id==id: available=true
 	if not available:return ""
 	if s.place=="moon_walk":return MoonWalk.act(s,args[3])
-	if page=="shuttle" and args[3]=="land":return "do:land"
+	if page in ["shuttle","outer_shuttle"] and args[3]=="land":return "do:land"
 	if s.place=="rainmarket":return RainRoute.act(s,args[3])
 	if args[3] in Council.VERBS:return Council.act(s,args[3])
 	var ok:=true
 	match args[3]:
-		"west","east","central","pack","deliver": return Transit.select(s,args[3])
+		"west","east","central","pack","deliver","rail_west","rail_east","rail_central": return Transit.select(s,args[3])
 		"shift":
 			if not s.trade({}, {},18):return ""
 			s.flags.crossing_tram=s.day

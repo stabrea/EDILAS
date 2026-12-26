@@ -9,9 +9,83 @@ const FIRE := Color("#fff6bf")
 const JEWEL := Color("#67eed9")
 const Finish = preload("res://pilgrimage3d/hero_mesh.gd")
 
-static func hand(g: RefCounted, side: float, detailed: bool) -> void:
-	g.finish_type = Finish.HIDE
-	var clenched := side < 0.0
+# The right hand rests on a hilt, the left hangs open. Keep the first key
+# compatible with travel and the rest mesh compatible with the rope rig.
+enum Pose { REST, FIST, OPEN, FIND, PINCH, CATCH, CUP, SUPPORT }
+const PINCH_POINT := Vector3(.052,-.112,.044)
+const APPLE_CENTER := Vector3(-.055,-.092,0)
+
+static func articulate(g: RefCounted,base: Mesh,side: float,detailed: bool) -> ArrayMesh:
+	var result := ArrayMesh.new()
+	var grip := base.surface_get_arrays(0)
+	var variants := [Pose.OPEN,Pose.FIND,Pose.PINCH,Pose.SUPPORT] if side<0 else [Pose.FIST,Pose.CATCH,Pose.CUP,Pose.SUPPORT]
+	var names := ["Release","Find","Pinch","Support"] if side<0 else ["Handle","Catch","Cup","Support"]
+	var shapes: Array[Array]=[]
+	for i in variants.size():
+		hand(g,side,detailed,variants[i])
+		var posed: Array = g.finish().surface_get_arrays(0)
+		var target: Array=[]
+		target.resize(Mesh.ARRAY_MAX)
+		target[Mesh.ARRAY_VERTEX]=posed[Mesh.ARRAY_VERTEX]
+		target[Mesh.ARRAY_NORMAL]=posed[Mesh.ARRAY_NORMAL]
+		result.add_blend_shape(names[i])
+		shapes.append(target)
+	result.blend_shape_mode = Mesh.BLEND_SHAPE_MODE_NORMALIZED
+	result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,grip,shapes)
+	result.surface_set_material(0,base.surface_get_material(0))
+	return result
+
+# Pose each phalanx independently. The ring and little finger fold first,
+# then the index bends towards the thumb. A fingertip grip leaves room for
+# a single 18 mm rosehip between the two opposing pads.
+static func _finger(p: Vector3,side: float,i: int,pose: Pose) -> Array[Vector3]:
+	var z := p.z
+	var a := p+Vector3(side*.004,-.014,0)
+	var reach := float([.074,.083,.077,.061][i])
+	var curl := .020+.007*i
+	var b := a+Vector3(-side*curl*.23,-reach*.49,z*.10)
+	var c := b+Vector3(-side*curl*.34,-reach*.31,z*.06)
+	var d := c+Vector3(-side*curl*.43,-reach*.17,z*.04)
+	if pose==Pose.FIST:
+		a = Vector3(side*.024,-.075,z)
+		b = Vector3(side*.016,-.094,z)
+		c = Vector3(-side*.008,-.098,z+.002)
+		d = Vector3(-side*.022,-.077,z+.004)
+	elif pose in [Pose.FIND,Pose.PINCH]:
+		if i==0:
+			var spread := .017 if pose==Pose.FIND else 0.
+			b = Vector3(.004,-.119-spread*.33,.035)
+			c = Vector3(.028,-.132-spread*.77,.040)
+			d = PINCH_POINT+Vector3.DOWN*(.015+spread)
+		else:
+			var bend := .78+.07*i if pose==Pose.PINCH else .32+.18*i
+			b = b.lerp(Vector3(.013,-.113,z),bend)
+			c = c.lerp(Vector3(.039,-.105,z),bend)
+			d = d.lerp(Vector3(.042,-.086,z),bend)
+	elif pose in [Pose.CUP,Pose.CATCH,Pose.SUPPORT]:
+		# Wrap around the lower hemisphere. Narrower arcs at the two
+		# outer fingers let the pads meet the fruit along its contour.
+		var radius := sqrt(.046*.046-z*z)
+		var arc := APPLE_CENTER+Vector3(0,0,z)
+		var bend := 1.
+		if pose==Pose.CATCH:bend=[.15,.31,.60,.84][i]
+		if pose==Pose.SUPPORT:bend=.24+.076*i
+		b = b.lerp(arc+Vector3(.81,-.59,0)*radius,bend)
+		c = c.lerp(arc+Vector3(.40,-.92,0)*radius,bend)
+		d = d.lerp(arc+Vector3(-.09,-1.,0)*radius,bend)
+		if side<0:
+			# Support an open plate, fingertips almost level with the palm.
+			b = Vector3(.009,-.121,z)
+			c = Vector3(.012,-.144,z*1.1)
+			d = Vector3(.017,-.144-reach*.18,z*1.16)
+	return [a,b,c,d]
+
+static func hand(g: RefCounted,side: float,detailed: bool,pose: Pose=Pose.REST) -> void:
+	var bare:bool=g.sleepwear
+	var palm_tint:Color=g.skin if bare else g.trim
+	g.finish_type = Vector2.ZERO if bare else Finish.HIDE
+	if pose==Pose.REST:pose=Pose.FIST if side<0 else Pose.OPEN
+	var clenched := pose==Pose.FIST
 	var palm_x := side * (0.014 if clenched else 0.0)
 	var n := 12 if detailed else 6
 	g.loft([
@@ -19,47 +93,45 @@ static func hand(g: RefCounted, side: float, detailed: bool) -> void:
 		[-0.072,0.022,0.043,palm_x,-0.001],
 		[-0.042,0.024,0.041,palm_x*0.5,0.002],
 		[-0.015,0.023,0.031,0.0,0.0],
-		[0.013,0.025,0.030,0.0,0.0]],g.trim,n)
-	g.loft([[-0.021,0.026,0.034,0,0],[-0.006,0.027,0.034,0,0]],HIDE,n)
-	if detailed:
+		[0.013,0.025,0.030,0.0,0.0]],palm_tint,n)
+	if not bare:
+		g.loft([[-0.021,0.026,0.034,0,0],[-0.006,0.027,0.034,0,0]],HIDE,n)
+	if detailed and not bare:
 		g.loft([[-0.011,0.028,0.035,0,0],[-0.008,0.028,0.035,0,0]],g.gold,n)
 		g.ell(Vector3(side*0.026,-0.015,0),Vector3(0.005,0.005,0.006),g.gold,Vector3.ZERO,6)
 	for i in 4:
 		var z := 0.029 - 0.019*i
 		var r := 0.008 if i==3 else 0.0094
 		var p := Vector3(palm_x,-0.071,z)
-		var a: Vector3
-		var b: Vector3
-		var c: Vector3
-		var d: Vector3
-		if clenched:
-			a = Vector3(side*0.024,-0.075,z)
-			b = Vector3(side*0.016,-0.094,z)
-			c = Vector3(-side*0.008,-0.098,z+0.002)
-			d = Vector3(-side*0.022,-0.077,z+0.004)
-		else:
-			var reach := float([0.074,0.083,0.077,0.061][i])
-			var curl := 0.020+0.007*i
-			a = p+Vector3(side*0.004,-0.014,0)
-			b = a+Vector3(-side*curl*0.23,-reach*0.49,z*0.10)
-			c = b+Vector3(-side*curl*0.34,-reach*0.31,z*0.06)
-			d = c+Vector3(-side*curl*0.43,-reach*0.17,z*0.04)
+		var joints:=_finger(p,side,i,pose)
+		var a:=joints[0]
+		var b:=joints[1]
+		var c:=joints[2]
+		var d:=joints[3]
 		if detailed:
 			var seam := a.lerp(b,0.62)
-			g.tube([p,a,seam],[r*1.19,r*1.16,r*1.08],HIDE,7)
+			g.tube([p,a,seam],[r*1.19,r*1.16,r*1.08],g.skin if bare else HIDE,7)
 			g.tube([seam,b,c,d,d+(d-c).normalized()*0.004],[r,r*1.03,r*0.91,r*0.79,r*0.44],g.skin,7)
-			g.ell(a+Vector3(side*r*0.81,0,0),Vector3(0.003,0.005,0.005),g.trim.lightened(0.2),Vector3.ZERO,6)
-			if not clenched:
-				var nail := d.lerp(c,0.34)+Vector3(side*0.004,-0.005,0)
-				g.ell(nail,Vector3(0.0017,0.005,0.004),g.skin.lightened(0.26),Vector3(0,0,-side*0.87),6)
+			g.ell(a+Vector3(side*r*0.81,0,0),Vector3(0.003,0.005,0.005),palm_tint.lightened(.055 if bare else .2),Vector3.ZERO,6)
+			var distal := (d-c).normalized()
+			var outside := Vector3(-distal.y,distal.x,0)*side
+			var nail := d.lerp(c,.28)+outside*r*.74
+			g.ell(nail,Vector3(.0014,.005,.004),g.skin.lightened(.26),Vector3(0,0,atan2(outside.y,outside.x)),6)
 		else:
 			g.tube([a,b,c,d],[r,r,r*0.89,r*0.64],g.skin,5)
 	var base := Vector3(-side*0.007,-0.036,0.022)
 	var joint := Vector3(-side*0.023,-0.056,0.044)
 	var pad := Vector3(-side*0.027,-0.083,0.014) if clenched else Vector3(-side*0.021,-0.102,0.055)
-	g.tube([base,joint],[0.016,0.013],g.trim,n)
-	g.tube([joint,joint.lerp(pad,0.55)+Vector3(-side*0.007,0,0.004),pad],[0.012,0.011,0.008],g.skin,n)
-	if not clenched:
+	if pose in [Pose.FIND,Pose.PINCH]:
+		pad=PINCH_POINT+Vector3.UP*(.016 if pose==Pose.PINCH else .029)
+	elif pose==Pose.CUP:
+		pad=APPLE_CENTER+Vector3(.004,.005,.046)
+	elif pose==Pose.SUPPORT:
+		pad=Vector3(-side*.045,-.090,.048)
+	g.tube([base,joint],[0.016,0.013],palm_tint,n)
+	var end:=pad+((Vector3.DOWN*.007) if pose in [Pose.FIND,Pose.PINCH] else (pad-joint).normalized()*.004)
+	g.tube([joint,joint.lerp(pad,.55)+Vector3(-side*.007,0,.004),pad,end],[.012,.011,.008,.0045],g.skin,n)
+	if side>0 and not bare:
 		_stone(g,Vector3(0.024,-0.048,0.0),Vector2(0.023,0.014),1.0)
 		if detailed:
 			for sign_z: float in [-1.0,1.0]:

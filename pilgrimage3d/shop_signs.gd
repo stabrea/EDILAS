@@ -28,3 +28,28 @@ static func pick(place: String, point: Vector2, project: Callable) -> String:
 				if inside or point.distance_to(edge)<=MARGIN:
 					return Crossings.STOPS[place][index][0]
 	return ""
+
+# Painted plates fit entirely inside the lamp's collision tile. They face
+# south, toward the approach from the hall, and do not intercept merchant taps.
+static var _plaque:ArrayMesh
+static func street(name_text:String)->Node3D:
+	if not _plaque:
+		var m:=preload("res://pilgrimage3d/prop_batch.gd").new()
+		m.box(Vector3.ZERO,Vector3(.964,.213,.054),Color("a37039"))
+		m.box(Vector3(0,0,.03),Vector3(.936,.188,.019),Color("233e49"))
+		for x:float in [-.441,.441]:
+			m.pot(Vector3(x,0,.041),Vector3(.015,.015,.011),Color("e6ac57"),6)
+		_plaque=m.timber.finish()
+	var plate:=MeshInstance3D.new()
+	plate.name="StreetSign"
+	plate.mesh=_plaque
+	var letters:=Label3D.new()
+	letters.text=name_text
+	letters.pixel_size=.00228
+	letters.font_size=48
+	letters.outline_size=0
+	letters.modulate=Color("ffe2a0")
+	letters.position.z=.043
+	letters.double_sided=false
+	plate.add_child(letters)
+	return plate

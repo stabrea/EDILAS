@@ -1,6 +1,7 @@
 extends RefCounted
 ## Mechanical tableaux read the session. Only the interaction model changes a puzzle.
 const State = preload("res://core/state.gd")
+const Axis = preload("res://world/dungeon_axis.gd")
 const Puzzles = preload("res://world/puzzles.gd")
 const Combat = preload("res://combat/combat.gd")
 const Drive = preload("res://pilgrimage3d/dungeon_drive.gd")
@@ -24,23 +25,40 @@ static var _combat := Combat.new()
 static func dressing(world: RefCounted, s: State) -> Node3D:
 	return preload("res://pilgrimage3d/dungeon_dressing.gd").build(world,s)
 
-static func make(anchor: Dictionary, s: State) -> Node3D:
+static func make(anchor: Dictionary, s: State, rooms: Axis.Rooms = null) -> Node3D:
 	var kind: String = anchor.kind
 	var root: Node3D = Drive.new() if kind in ["shrine","mine_station"] else Node3D.new()
-	root.rotation.y = PI*0.25
 	if kind in OUTSIDE:
+		# Local +Z runs out through the opening onto the generated road.
+		var outward:Vector2i = anchor.get("approach",Vector2i.DOWN)
+		root.rotation.y = atan2(outward.x,outward.y)
 		root.add_child(Mouth.make(anchor,s))
 		return root
 	if anchor.id == "shadow_exit":
+		# The reflected crossroads always receive the player from +Z.
 		root.add_child(Mouth.make({"kind":"shadow","id":"shadow_exit","region":5},s))
 		return root
+	root.rotation.y = PI*0.25
 	var m := Foundry.new()
 	match kind:
 		"shrine":
 			_shrine(root,m,s)
 		"mine_station":
 			_station(root,m,anchor)
+			if anchor.id.begins_with("mine_valve_"):
+				# The operating point stays on the walkable track. Set its
+				# valve and drain on the shoulder, facing the open chamber.
+				root.rotation.y = 0.0
+				if anchor.id == "mine_valve_1":
+					for part: Node3D in root.get_children():
+						part.position += Vector3(-1.05,0,0.2)
 		"exit","stairs":
+			# The near edge (+Z) faces the incoming track. The exit chevrons
+			# and the descent both point away from that edge, into the landing.
+			if not rooms and s.mode == "dungeon":
+				rooms = preload("res://world/strata.gd").new(s) if s.place == "strata" else Axis.Rooms.new(s)
+			var direction := Axis.approach(anchor,rooms)
+			root.rotation.y = atan2(direction.x,direction.y) if direction else 0.0
 			_landing(root,m,kind=="exit")
 		"treasure":
 			_coffer(root,m)
@@ -234,8 +252,8 @@ static func _landing(root: Node3D, m: Foundry, exit: bool) -> void:
 	m.put(root,"Treads")
 	if exit:
 		for j in 2:
-			var z := -0.22+0.33*j
-			m.tube([Vector3(-0.30,0.104,z-0.2),Vector3(0,0.104,z),Vector3(0.30,0.104,z-0.2)],[0.041],INLAY)
+			var z := -0.27+0.33*j
+			m.tube([Vector3(-0.30,0.104,z+0.2),Vector3(0,0.104,z),Vector3(0.30,0.104,z+0.2)],[0.041],INLAY)
 		m.put(root,"Daylight",Vector3.ZERO,true)
 		return
 	for x: float in [-0.52,0.52]:

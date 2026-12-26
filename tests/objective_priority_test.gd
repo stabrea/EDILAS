@@ -26,7 +26,7 @@ func _initialize() -> void:
 	if not OS.get_user_data_dir().contains("EDILAS_QA_"):
 		quit(2)
 		return
-	game.begin(1,1927,1)
+	game.begin(1,1927,1,null,false) # Rehearse the original 1.2.2 preview street.
 	var s := game.s
 	walk(Vector2(0,2))
 	walk(Vector2(-4,2))

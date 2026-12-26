@@ -88,7 +88,7 @@ func release_all() -> void:
 	queue_redraw()
 
 func axis() -> Vector2:
-	# Couch.step projects this screen axis into the isometric world once.
+	# Couch.step converts this screen axis from the guest survey once.
 	return _stick if _active and is_visible_in_tree() else Vector2.ZERO
 
 func buttons() -> int:

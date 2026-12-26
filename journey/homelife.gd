@@ -32,7 +32,6 @@ static func decorate(s: State, data: Dictionary) -> void:
 	var rows: Array = data.rows
 	# Keep Sleep first, and Stay up at the bottom. The lamp and bedding
 	# controls are explicit requests so a repeated tap cannot undo a choice.
-	data.body = "Sleep until seven to heal, grow crops and save."
 	var at := rows.size()-1
 	var turn := "off" if lit(s) else "on"
 	rows.insert(at,s.row("home_decor:lamps:"+turn,"Turn lamps "+turn,"","lantern"))

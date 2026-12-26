@@ -14,6 +14,13 @@ const GLYPHS := ["bag","gear","craft","build","map","journal","mark","settings"]
 const TOUCH_NAMES := ["Bag","Gear","Craft","Build","Map","Journal","Mark","Pause"]
 signal action(id: String)
 signal notice_requested(text: String)
+var hearth := preload("res://ui/hearth_status.gd").new()
+var hearth_combat := false
+var hearth_contrast := false
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED,NOTIFICATION_WM_WINDOW_FOCUS_OUT,NOTIFICATION_PAUSED]:
+		hearth.cancel_touches()
+
 var _menu: TitleMenu
 var relief := preload("res://ui/relief_map.gd").new()
 var _tools: HBoxContainer
@@ -30,6 +37,8 @@ var _quick_id := ""
 var _fullness := 100.0
 var _region := Rect2()
 var _status := Rect2()
+var _ribbon := preload("res://ui/morning_ribbon.gd").new()
+var _peek_left := 0.0
 var _task: Label
 var _prompt: Button
 var _text: Label
@@ -66,6 +75,7 @@ static func glass_style(fill: Color, line: Color, inset: int = 0) -> StyleBoxFla
 	return style
 
 func setup(icons: RefCounted) -> void:
+	hearth.setup(self)
 	add_child(relief)
 	relief.map_requested.connect(_press.bind("map"))
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -90,7 +100,7 @@ func setup(icons: RefCounted) -> void:
 	_held.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_held.focus_mode = FOCUS_NONE
 	_held.mouse_default_cursor_shape = CURSOR_POINTING_HAND
-	_held.pressed.connect(_press.bind("inventory"))
+	_held.pressed.connect(_peek_vitals)
 	add_child(_held)
 	_held.hide()
 	_frame_style = glass_style(Color("#10272fed"),Color("#9b8864"))
@@ -123,11 +133,12 @@ func setup(icons: RefCounted) -> void:
 		b.focus_mode = FOCUS_NONE
 		_tools.add_child(b)
 		_buttons.append(b)
+	add_child(_ribbon)
+	_ribbon.pressed.connect(func() -> void: _peek_left = 5.0)
 	_task = _label(F.PEARL)
 	_text = _label(F.SAGE)
 	_alert = _label(F.GOLD)
 	for label: Label in [_task,_text,_alert]:
-		label.gui_input.connect(_notice_label_input.bind(label))
 		var detail := F.button("…",20,true)
 		detail.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		detail.pressed.connect(_open_notice.bind(label))
@@ -153,6 +164,19 @@ func _label(color: Color) -> Label:
 	add_child(label)
 	return label
 
+func _peek_vitals() -> void:
+	if not _mobile:
+		_press("inventory")
+		return
+	_peek_left = 0.0 if _peek_left>0 else 5.0
+	if _s:
+		hearth.refresh(self,_s)
+		_layout()
+
+func _input(event:InputEvent) -> void:
+	if _mobile and not _title and is_visible_in_tree() and _s:
+		hearth.input(self,event)
+
 func _layout() -> void:
 	_layout_in(Touch.safe_bounds(size) if _mobile or OS.has_feature("mobile") else Rect2(Vector2.ZERO,size))
 
@@ -163,9 +187,10 @@ func _layout_in(safe: Rect2) -> void:
 		_menu.arrange(safe,ratio)
 		queue_redraw()
 		return
-	if _mobile and not _title and Touch.compact_window():
-		var pixel_scale := size.x / maxf(window.x,1.0)
-		_layout_compact(safe,pixel_scale)
+	if _mobile:
+		_compact=Touch.compact_window()
+		var pixel_scale:=size.x/maxf(1.,window.x) if _compact else 1.
+		hearth.layout(self,safe,pixel_scale)
 		return
 	_compact = false
 	var inset := minf(22.0,safe.size.x*0.05)
@@ -175,7 +200,7 @@ func _layout_in(safe: Rect2) -> void:
 	var top := minf(20.0,safe.size.y*0.04)
 	var status_h := minf(120.0*minf(scale_ui,1.18),safe.size.y*0.24)
 	_status = Rect2(safe.position+Vector2(inset,top),Vector2(status_w,status_h))
-	var snack_w := minf(status_w*0.32,maxf(status_w*0.24,108.0 if _mobile else 72.0))
+	var snack_w := minf(status_w*0.32,maxf(status_w*0.24,72.0))
 	_held.position = _status.position
 	_held.size = Vector2(_status.size.x-snack_w,_status.size.y)
 	_meal.position = Vector2(_held.get_rect().end.x,_status.position.y)
@@ -184,9 +209,7 @@ func _layout_in(safe: Rect2) -> void:
 	var right_w := minf(305*scale_ui,maxf(1.0,available-status_w-gap))
 	_region = Rect2(Vector2(safe.end.x-inset-right_w,_status.position.y),Vector2(right_w,68*minf(scale_ui,1.18)))
 	var middle := _region.position.x-_status.end.x-2*gap
-	var top_quest := _mobile and middle>=265.0
-	if not _title:
-		_tool_scroll.visible=not _mobile
+	_tool_scroll.show()
 	for label: Label in [_task,_text,_alert]:
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		label.max_lines_visible = -1
@@ -195,16 +218,16 @@ func _layout_in(safe: Rect2) -> void:
 	for detail: Button in _notice_buttons:
 		detail.hide()
 	for label: Label in [_task,_text,_alert]:
-		var pts := roundi(16*_theme_scale) if top_quest and label==_task else roundi(17*_theme_scale)
+		var pts := roundi(17*_theme_scale)
 		if label.get_theme_font_size("font_size")!=pts:
 			label.add_theme_font_size_override("font_size",pts)
 	_prompt.add_theme_font_size_override("font_size",roundi(18*_theme_scale))
-	var tool_side := Touch.toolbar_side(safe) if _mobile else 50.0
-	var tool_button_width := tool_side if _mobile else 70.0
+	var tool_side := 50.0
+	var tool_button_width := 70.0
 	for button: Button in _buttons:
 		var wanted := Vector2(tool_button_width,tool_side)
 		if button.custom_minimum_size != wanted:
-			button.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP if _mobile and tool_side>=78.0 else VERTICAL_ALIGNMENT_CENTER
+			button.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
 			button.custom_minimum_size = wanted
 	var full_width := tool_button_width * TOOLS.size() + 4.0 * (TOOLS.size()-1)
 	var overflowing := full_width > safe.size.x-16.0
@@ -213,8 +236,8 @@ func _layout_in(safe: Rect2) -> void:
 	var group_width := tool_width + arrows
 	var start_x := safe.position.x+(safe.size.x-group_width)*0.5
 	var y := safe.end.y-tool_side-12.0
-	_tool_prev.visible = overflowing and not _title and not _mobile
-	_tool_next.visible = overflowing and not _title and not _mobile
+	_tool_prev.visible = overflowing
+	_tool_next.visible = overflowing
 	_tool_prev.size = Vector2(tool_side,tool_side)
 	_tool_next.size = Vector2(tool_side,tool_side)
 	_tool_prev.position = Vector2(start_x,y).round()
@@ -224,31 +247,23 @@ func _layout_in(safe: Rect2) -> void:
 	# Keep messages within the usable horizontal area, even in narrow windows.
 	# Set the wrap width once per frame. Reflowing through a different width
 	# first can leave a foldable with the previous, shorter line count.
-	if top_quest:
-		var quest_width := minf(middle,640.0)
-		_task.position = Vector2((_region.position.x+_status.end.x-quest_width)*0.5,_status.position.y).round()
-		_task.size = Vector2(quest_width,0)
+	if _ribbon.visible:
+		_ribbon.arrange(safe,_task,_text,_status,false)
+		_status = _ribbon.get_rect()
+		# The relief map uses the clock's right edge and bottom as its origin.
+		_region = Rect2(safe.end.x-inset-_ribbon.LENS_WIDTH,safe.position.y+top-7,_ribbon.LENS_WIDTH,0)
 	else:
 		_task.position = Vector2(_status.position.x,_status.end.y+gap)
 		_task.size = Vector2(status_w,0)
-	_task.size.y = _task.get_combined_minimum_size().y
-	_alert.size = Vector2(right_w,0)
-	var toast_in_middle := middle >= 232.0
-	_text.size = Vector2(minf(680.0,middle) if toast_in_middle else right_w,0)
-	_text.position = Vector2((_region.position.x+_status.end.x-_text.size.x)*0.5,_status.position.y).round() if toast_in_middle else Vector2(_region.position.x,_region.end.y+gap)
-	_alert.position = Vector2(_region.position.x,(_text.get_rect().end.y if _text.visible and not toast_in_middle else _region.end.y)+gap)
+	if not _ribbon.visible:
+		_task.size.y = _task.get_combined_minimum_size().y
+		_alert.size = Vector2(right_w,0)
+		var toast_in_middle := middle >= 232.0
+		_text.size = Vector2(minf(680.0,middle) if toast_in_middle else right_w,0)
+		_text.position = Vector2((_region.position.x+_status.end.x-_text.size.x)*0.5,_status.position.y).round() if toast_in_middle else Vector2(_region.position.x,_region.end.y+gap)
+		_alert.position = Vector2(_region.position.x,(_text.get_rect().end.y if _text.visible and not toast_in_middle else _region.end.y)+gap)
 	_prompt.size = _prompt.get_combined_minimum_size()
-	if top_quest:
-		# Keep the pilgrim and objective marker out of the message column.
-		_text.position = Vector2(_status.position.x,_status.end.y+gap).round()
-		_text.size = Vector2(status_w,0)
-	if _mobile:
-		var reserve := 2.0*(18.0+3.2*108.0+gap)
-		var lane := maxf(144.0,safe.size.x-reserve)
-		_prompt.clip_text = true
-		_prompt.size.x = minf(lane,_prompt.size.x)
-		_prompt.accessibility_name = _prompt.text.strip_edges()
-	var prompt_bottom:=safe.end.y-20.0 if _mobile else _tool_scroll.position.y-10.0
+	var prompt_bottom:=_tool_scroll.position.y-10.0
 	_prompt.position = Vector2(safe.position.x+(safe.size.x-_prompt.size.x)*0.5,prompt_bottom-_prompt.size.y).round()
 	queue_redraw()
 
@@ -256,59 +271,12 @@ func _layout_compact_title(safe: Rect2, pixel_scale: float) -> void:
 	_menu.arrange(safe,pixel_scale)
 
 func _layout_compact(safe: Rect2, pixel_scale: float) -> void:
-	pixel_scale = minf(pixel_scale,minf(safe.size.x/200.0,safe.size.y/100.0))
-	_compact = true
-	_tool_scroll.hide()
-	_tool_prev.hide()
-	_tool_next.hide()
-	var edge := 4.0 * pixel_scale
-	var left_width := 96.0 * pixel_scale
-	var status_width := (176.0 if not mark_points_text().is_empty() else 150.0) * pixel_scale
-	_held.position = safe.position + Vector2(4,4)*pixel_scale
-	_held.size = Vector2(status_width-48*pixel_scale,48*pixel_scale)
-	_meal.position = Vector2(_held.get_rect().end.x,_held.position.y)
-	_meal.size = Vector2.ONE*48*pixel_scale
-	_status = _held.get_rect().merge(_meal.get_rect())
-	var right_x := safe.position.x + status_width + 2.0*edge
-	var right_width := maxf(1.0,safe.end.x - edge - right_x)
-	var font_px := roundi(11.0 * maxf(1.0,_theme_scale/1.5) * pixel_scale)
-	for label: Label in [_task,_text,_alert]:
-		label.add_theme_font_size_override("font_size",font_px)
-	for label: Label in [_task,_text,_alert]:
-		label.mouse_filter = Control.MOUSE_FILTER_STOP
-		label.max_lines_visible = 1
-		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_prompt.clip_text = true
-	var detail_side := 38.0*pixel_scale
-	_task.position = Vector2(right_x,safe.position.y+edge)
-	_task.size = Vector2(maxf(1.0,right_width-detail_side-edge),0)
-	var sharing := _text.visible and _alert.visible
-	var half := maxf(1.0,(right_width-edge)*0.5)
-	_text.position = Vector2(right_x,safe.position.y+46.0*pixel_scale)
-	_text.size = Vector2(maxf(1.0,(half if sharing else right_width)-detail_side-edge),0)
-	_alert.position = Vector2(right_x+half+edge if sharing else right_x,safe.position.y+46.0*pixel_scale)
-	_alert.size = Vector2(maxf(1.0,(half if sharing else right_width)-detail_side-edge),0)
-	for i: int in 3:
-		var label: Label = [_task,_text,_alert][i]
-		var detail: Button = _notice_buttons[i]
-		detail.custom_minimum_size = Vector2(detail_side,detail_side)
-		detail.size = Vector2(detail_side,detail_side)
-		detail.position = Vector2(label.get_rect().end.x+edge,label.position.y)
-		detail.add_theme_font_size_override("font_size",font_px)
-		detail.visible = label.visible and not label.text.is_empty()
-	_prompt.add_theme_font_size_override("font_size",font_px)
-	_prompt.size = Vector2(left_width,0)
-	_prompt.position = Vector2(safe.position.x+edge,_status.end.y+pixel_scale)
-	queue_redraw()
-
-func _notice_label_input(event: InputEvent, label: Label) -> void:
-	if _compact and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
-		label.accept_event()
-		_open_notice(label)
+	_compact=true
+	hearth.layout(self,safe,pixel_scale)
 
 func _open_notice(label: Label) -> void:
-	if _compact and label.visible and not label.text.is_empty():
-		notice_requested.emit(label.text)
+	if _mobile and label.visible and not label.text.is_empty():
+		hearth.press_notice(self,label)
 
 func _scroll_tools(direction: int) -> void:
 	_tool_scroll.scroll_horizontal += roundi(direction * _tool_scroll.size.x * 0.8)
@@ -318,7 +286,10 @@ func _press(id: String) -> void:
 
 func show_title(resume: bool, factor: float, location: String = "") -> void:
 	relief.hide()
+	hearth.hide()
 	_title = true
+	_ribbon.clear(_task)
+	_peek_left = 0.0
 	_held.hide()
 	_meal.hide()
 	_s = null
@@ -344,11 +315,20 @@ func focus_title() -> void:
 		_menu.get_child(0).grab_focus()
 
 func play(factor: float, keys: Dictionary, mobile: bool = false) -> void:
+	if _mobile and not mobile:
+		hearth.hide()
+		for label:Label in [_task,_text,_alert]:
+			label.add_theme_stylebox_override("normal",glass_style(MIST,Color("#8c815f"),10))
+			label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+			label.clip_text=false
+			label.remove_theme_color_override("font_shadow_color")
 	_mobile = mobile
 	_title = false
+	_ribbon.clear(_task)
 	_held.show()
 	_meal.show()
 	_menu.hide()
+	if mobile:hearth.prepare(self)
 	_theme_scale = factor
 	_tool_scroll.visible=not mobile
 	var accent:=Color("#82ffcd") if mobile else F.GOLD
@@ -438,19 +418,26 @@ func refresh(s: State, title: String, goal: Vector2, objective: String, prompt: 
 	_task.visible = objective != ""
 	# Keep a route instruction together with its distance, especially on a foldable.
 	# Compact notices remain one line with the complete wording in their detail view.
-	_task.text = objective if _mobile and Touch.compact_window() else objective.replace("   ·   via passages   ·   ","\nVia passages  ·  ")
-	_prompt.visible = prompt != ""
+	if not _mobile:_task.text = objective.replace("   ·   via passages   ·   ","\nVia passages  ·  ")
+	_prompt.visible = not _mobile and prompt != ""
 	_prompt.text = prompt.strip_edges() if _mobile else "   " + prompt + "   "
 	_prompt.accessibility_name=prompt.strip_edges()
 	_alert.visible = warning != ""
 	_alert.text = warning
+	_peek_left = maxf(_peek_left-dt,0.0)
+	if _mobile:
+		hearth.refresh(self,s)
+	else:
+		_ribbon.sync(s,_task,warning,_peek_left)
+		_held.visible = not _ribbon.visible
+		_meal.visible = not _ribbon.visible
 	_toast_left -= dt
 	if _toast_left <= 0.0:_teaching=false
 	if _toast_left <= 0.0 and _queue.size():
 		_text.text = _queue.pop_front()
 		_toast_left = clampf(_text.text.length()*0.045,2.1,5.0)
 	_text.visible = _toast_left > 0.0
-	if _text.visible:
+	if not _mobile and _text.visible:
 		_text.add_theme_font_size_override("font_size", roundi(17 * minf(_theme_scale,1.4)))
 	_layout()
 
@@ -470,8 +457,8 @@ func _draw() -> void:
 		return
 	if not _s:
 		return
-	if _compact:
-		_draw_compact()
+	if _mobile:
+		hearth.paint(self,_s)
 		return
 	var factor := minf(_theme_scale,1.35)
 	_paint_status()
@@ -486,8 +473,9 @@ func _draw() -> void:
 				draw_texture_rect(item,Rect2(x+4,y+8,32,32),false)
 				_phrase(Vector2(x+36,y+30),"%ds" % ceili(effect.get("left",0)),PARCHMENT,14)
 				x += 85
-	_frame(_region)
-	_vitals.clock(self,_s,_region,_heading,factor)
+	if not _ribbon.visible:
+		_frame(_region)
+		_vitals.clock(self,_s,_region,_heading,factor)
 	if _goal.length() > 80 and _target != "":
 		var u := _goal.normalized()
 		var axis := u.orthogonal()
@@ -497,15 +485,6 @@ func _draw() -> void:
 		draw_polyline(PackedVector2Array([vertices[0],vertices[1],vertices[2],vertices[3],vertices[0]]),F.INK,2)
 
 func _paint_status() -> void:
+	if _ribbon.visible: return
 	_frame(_status)
 	_vitals.paint(self,_s,_held.get_rect(),_held_art,_meal,_fullness,_quick_id,_meal_art,progress,_compact,mark_points_text())
-
-func _draw_compact() -> void:
-	_paint_status()
-	if _goal.length() > 80 and _target != "":
-		var u := _goal.normalized()
-		var axis := u.orthogonal()
-		var pos := size*0.5 + u*90.0
-		var vertices := PackedVector2Array([pos+u*13,pos-u*7+axis*9,pos-u*3,pos-u*7-axis*9])
-		draw_colored_polygon(vertices,F.GOLD)
-		draw_polyline(PackedVector2Array([vertices[0],vertices[1],vertices[2],vertices[3],vertices[0]]),F.INK,2)

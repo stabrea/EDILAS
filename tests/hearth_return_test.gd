@@ -101,7 +101,12 @@ func run()->void:
 				var bond:int=s.social.bonds.get(story.neighbor,0)
 				var stale:String=page().rows[0].id
 				lines[page().body]=true
-				s.day=6
+				# The player misses two evenings. Run the real midnight hooks
+				# so a perishable gift can spoil while the invitation persists.
+				g.advance(2*1440)
+				check(s.day==6 and s.minute==1120,"two missed evenings")
+				if kept=="own" and story.item=="carrot":
+					check(s.count("carrot")==1,"gift spoiled, opening provision kept")
 				check(g.household.act(s,stale)=="" and press("answer")=="page:evening","late return")
 				check(s.mark.skills.get(story.skill,0)==xp+(15 if path=="window" else 0),"practice")
 				check(s.social.bonds.get(story.neighbor,0)==bond+(15 if path=="road" else 0),"friendship")

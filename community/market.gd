@@ -3,6 +3,8 @@ extends RefCounted
 ## Shops use one revision per receipt, across vendors. A stale double click
 ## can never buy another unit or settle yesterday's quote.
 const Book = preload("res://craft/book.gd")
+const Food = preload("res://craft/perishables.gd")
+const Stock = preload("res://craft/stock.gd")
 const State = preload("res://core/state.gd")
 
 const CITIES := ["Haven", "Verdant Rest", "Ironhold", "Port Duskfall", "Grimwatch", "Sanctuary", "The Golden Terrace", "Ancient Greenhouse", "Dragon’s Lair", "Ocean Temple", "Hall of Moving Shadows", "Last Caravan"]
@@ -47,7 +49,7 @@ static func city(s: State) -> int:
 	return -1
 
 static func _shelf(s: State, region: int) -> Dictionary:
-	var shelf := {"seed":15, "herb":14, "berry":10, "carrot":18}
+	var shelf := {"seed":15, "herb":14, "berry":10, "carrot":18, "hide":15}
 	if region > 0:
 		shelf = {"seed":18, "herb":20, "meat":24, "tonic":80}
 		var local: String = REGIONAL[region]
@@ -158,9 +160,32 @@ static func act(s: State, parts: PackedStringArray) -> void:
 	if buying and s.gold < price:
 		s.notify("Short by %dg." % (price - s.gold))
 		return
-	if not s.trade({} if buying else {item:1}, {item:1} if buying else {}, -price if buying else price):
+	# Return the actual last unit sold, including on a regular repurchase.
+	# A merchant's remaining intake leaves with the next daily shipment.
+	var sales: Dictionary = m.get("sale_food",{})
+	var shelf: Dictionary = sales.get(region,{})
+	var lots: Array = shelf.get(item,[])
+	var returned: Variant = null
+	if buying and not lots.is_empty():
+		returned={item:[Food.portion(lots.back(),1)]}
+	var sold := Food.receipt(s.day,s.flags,{item:1}) if not buying else {}
+	if not Stock.trade(s,{} if buying else {item:1}, {item:1} if buying else {}, -price if buying else price,returned):
 		s.notify("Make room in your pack first." if buying else "The sale could not be completed.")
 		return
+	if not sold.is_empty():
+		var lot: Dictionary=sold[item][0]
+		if not lots.is_empty() and lot.until==lots.back().until and lot.cold==lots.back().cold:
+			lots.back().n+=1
+		else: lots.append(lot)
+		shelf[item]=lots
+		sales[region]=shelf
+		m.sale_food=sales
+	elif returned!=null:
+		lots.back().n-=1
+		if lots.back().n==0: lots.pop_back()
+		if lots.is_empty(): shelf.erase(item)
+		if shelf.is_empty(): sales.erase(region)
+		if sales.is_empty(): m.erase("sale_food")
 	if not buying:
 		m["return"] = {"item":item, "gold":price, "city":region}
 	elif command == "undo" or m["return"].get("item", "") == item:

@@ -3,10 +3,12 @@ extends RefCounted
 ## The coordinator owns input and time. This module operates only on the
 ## supplied slot, and never recreates gardens or jobs on scene changes.
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const Stock = preload("res://craft/stock.gd")
 const Gear = preload("res://craft/gear.gd")
 const Book = preload("res://craft/book.gd")
 const Build = preload("res://craft/building.gd")
+const Firewood = preload("res://community/firewood.gd")
 const Works = preload("res://craft/workshop.gd")
 const Nutrition = preload("res://journey/nutrition.gd")
 const Smith = preload("res://craft/smithy.gd")
@@ -23,7 +25,8 @@ func start(s: State) -> void:
 		"hoppers":{}, "pulse":0.0, "armor":"", "turn":0, "rot":{}, "paid":{},
 		"prints":{}, "print_rot":{}, "history":[]
 	}
-	Stock.trade(s, {}, {"wood":8,"stone":4,"herb":3,"berry":3,"carrot":1,"seed":3,"poultice":2})
+	# The opening provisions have the same grace as earlier records.
+	Stock.trade(s, {}, {"wood":8,"stone":4,"herb":3,"berry":3,"carrot":1,"seed":3,"poultice":2},0,{})
 
 func trade(s: State, cost: Dictionary, gain: Dictionary, gold_delta: int = 0) -> bool:
 	return Stock.trade(s, cost, gain, gold_delta)
@@ -32,6 +35,7 @@ func tick(s: State, dt: float) -> void:
 	Works.tick(s, dt)
 
 func day(s: State) -> void:
+	Food.day(s)
 	Home.day(s)
 
 func rest(s: State) -> void:
@@ -140,6 +144,11 @@ func _pack(s: State) -> Dictionary:
 		gear.append(row)
 	rows.append_array(gear)
 	rows.append_array(supplies)
+	for row: Dictionary in rows:
+		var food_id := str(row.id).get_slice(":",2)
+		var life := Food.hint(s.day,s.flags,food_id,s.count(food_id))
+		if not life.is_empty():
+			row.freshness = life
 	rows.append(s.row("page:recipes","Recipe book","Craft, cook and brew"))
 	var statuses := PackedStringArray()
 	for role: String in s.craft.buffs:
@@ -202,7 +211,7 @@ func _eat_page(s: State, item: String) -> Dictionary:
 
 func _build(s: State) -> Dictionary:
 	if s.mode != "field":
-		return {"title":"Construction","body":"Return to the isometric overworld to build.","rows":[s.row("back","Return")]}
+		return {"title":"Construction","body":"Go outside to build.","rows":[s.row("back","Return")]}
 	var rows: Array = []
 	for piece: String in Book.BLOCKS:
 		var bill := Build.cost(s, piece)
@@ -210,7 +219,7 @@ func _build(s: State) -> Dictionary:
 		var cmd := "page:flag" if piece == "flag" else "do:build:" + piece
 		rows.append(s.row(cmd,name,Book.BLOCKS[piece][3],piece))
 	if not s.blocks.is_empty():
-		rows.push_front(s.row("do:build:remove","Salvage top piece","Recover what you paid. Empty storage and stations first."))
+		rows.push_front(s.row("do:build:remove","Salvage top piece","Recover supplies except paint. Empty storage and stations first."))
 		if not s.craft.history.is_empty():
 			rows.append(s.row("undo","Undo last placement","Recover materials within reach. Up to 10 placements."))
 		rows.append(s.row("page:capture","Copy building plan","Record the 5 × 5 tiles centered on you."))
@@ -289,6 +298,9 @@ func _station(s: State, kind: String, requested: Variant) -> Dictionary:
 		else:
 			body = "Making %s   ·   %ds left. Close menus to resume." % [Stock.list(job.output), ceili(job.seconds)]
 			rows.append(s.row("cancel:" + kind + _suffix(key), "Cancel batch", "Recover " + Stock.list(job.inputs)))
+	if kind=="workbench" and key is String and key=="workbench":
+		var delivery := Firewood.bench(s)
+		if delivery:rows.append(delivery)
 	for id: String in Book.RECIPES:
 		var rec: Dictionary = Book.RECIPES[id]
 		if rec.station != kind or s.chapter < int(rec.get("chapter",1)):
@@ -366,7 +378,7 @@ func panel(s: State, page: String) -> Dictionary:
 			return {"title":"Found a settlement", "body":"Flags are permanent. Build over 32 tiles from Haven and other flags. Up to three settlements per journey.",
 				"rows":[s.row("do:build:flag","Choose site",Stock.list(Build.cost(s,"flag"))),s.row("back","Keep exploring")]}
 		"capture":
-			return {"title":"Copy a plan", "body":"Replace your saved plan with the 5 × 5 tiles around you. Stock, flags, crops and residents stay put.",
+			return {"title":"Copy a plan", "body":"Replace your plan with the 5 × 5 layout around you. Brickwork, paint, stock, flags, crops and residents stay put.",
 				"rows":[s.row("capture","Copy this layout"),s.row("back","Keep existing plan")]}
 		"recipes":
 			if parts.size() >= 2 and Book.STATIONS.has(parts[1]):
@@ -386,6 +398,10 @@ func panel(s: State, page: String) -> Dictionary:
 func act(s: State, action: String) -> String:
 	var args := action.split(":")
 	match args[0]:
+		"kindling": return Firewood.send(s,action)
+		"mason":
+			if args.size() == 5 and args[2].is_valid_int() and args[3].is_valid_int() and args[4].is_valid_int():
+				Build.finish_wall(s,_requested(args,2),args[1],int(args[4]))
 		"weapons": return "go:combat:gear"
 		"fins":
 			if args.size() == 2 and args[1] in ["on","off"]:
@@ -401,7 +417,24 @@ func act(s: State, action: String) -> String:
 				return "back"
 		"store": return "page:" + action
 		"gear-equip":
-			if args.size() == 2 and Gear.equip(s,args[1]):
+			if args.size() != 2:return ""
+			# A pause freezes the swing. The weapon that paid stamina and
+			# took wear must still be the one that lands the blow.
+			var item: Dictionary = s.craft.get("gear",{}).get("instances",{}).get(args[1],{})
+			var weapon := Gear.base(item.get("kind","")) in Gear.WEAPONS
+			var b := s.battle
+			if weapon and (b.get("swing",0.)>0. or b.get("roll",0.)>0. or b.get("hurt",0.)>0.):
+				s.notify("Finish the move before switching.")
+				return ""
+			var previous := s.weapon
+			if Gear.equip(s,args[1]):
+				if weapon and not b.is_empty():
+					if previous!=s.weapon:
+						b.echo=0
+						b.echo_time=0.
+					b.chain=0
+					b.chain_time=0.
+					b.attack_buffer=0.
 				s.sound("pick")
 				s.notify("Equipment selected.")
 		"gear-unequip":
@@ -442,7 +475,14 @@ func act(s: State, action: String) -> String:
 			if key != null:
 				Works.collect(s, key, args[0] == "cancel")
 		"plant", "hedge", "herbs", "water", "harvest":
-			Home.garden(s, _requested(args,1), args[0])
+			var cell: Variant = _requested(args,1)
+			if cell == null: return ""
+			var plot: Dictionary = s.craft.plots.get(cell,{})
+			var stage: int = plot.get("stage",-1)
+			var wet: bool = plot.get("wet",false)
+			Home.garden(s,cell,args[0])
+			if stage != plot.get("stage",-1) or wet != plot.get("wet",false):
+				return "plot_changed"
 		"feed", "eggs":
 			Home.henhouse(s, _requested(args,1), args[0])
 		"turn":

@@ -33,6 +33,7 @@ const MOVES := {KEY_Z:"jump",KEY_SHIFT:"sprint",KEY_X:"crouch",KEY_N:"prone",KEY
 const Homelife = preload("res://journey/homelife.gd")
 
 var path_guidance := PathGuidance.new()
+var _path_3d := preload("res://journey/approach_guide.gd").new()
 var session := Session.new()
 var s: State
 var archive := Archive.new()
@@ -57,6 +58,9 @@ var _transfer_source := ""
 var _notice_message := ""
 var controls := Controls.new()
 var touch := Touch.new()
+const MineWalk = preload("res://world/mine_walk.gd")
+var nearby := preload("res://ui/nearby_picker.gd").new()
+var layout_editor := preload("res://ui/hand_layout.gd").new()
 var touch_platform := OS.has_feature("mobile")
 var pages := Pages.new()
 var actors := Actors.new()
@@ -83,6 +87,9 @@ var _last_save := 0.0
 var _receipt := ""
 var _write_problem := ""
 var _arena_note: Label
+var _street_guide:=preload("res://world/southbank.gd").new()
+var _door_hold:=0.0
+var _view_return: Button
 var _note_seconds := 0.0
 var _rebind := ""
 var _options_group := "Display"
@@ -100,6 +107,7 @@ var link_panel := preload("res://ui/link_panel.gd").new()
 var wayglass := preload("res://ui/wayglass.gd").new()
 
 func _ready() -> void:
+	Input.joy_connection_changed.connect(field.orbit.on_connection)
 	get_tree().auto_accept_quit = false
 	get_tree().quit_on_go_back = false
 	if testing:
@@ -139,6 +147,12 @@ func _ready() -> void:
 	hud.setup(icons)
 	hud.action.connect(_action)
 	hud.notice_requested.connect(_show_notice)
+	_view_return = Folio.button("Reset view",18)
+	_view_return.focus_mode = Control.FOCUS_NONE
+	_view_return.pressed.connect(field.orbit.reset_view)
+	_view_return.hide()
+	interface.add_child(_view_return)
+	get_viewport().size_changed.connect(field.orbit.cancel)
 	_arena_note = Folio.ink("",18,Folio.PEARL)
 	_arena_note.add_theme_stylebox_override("normal",Folio.box(Color("#071b24ed"),Folio.EDGE,1,9))
 	_arena_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -174,6 +188,13 @@ func _ready() -> void:
 	folio.dismissed.connect(_back)
 	interface.add_child(atlas)
 	interface.add_child(touch)
+	interface.add_child(nearby)
+	interface.add_child(layout_editor)
+	touch.hearth_request.connect(_hearth_request)
+	nearby.picked.connect(_pick_confirmed)
+	nearby.dismissed.connect(_back)
+	layout_editor.cancelled.connect(_back)
+	layout_editor.applied.connect(_save_hand_layout)
 	touch.interaction_started.connect(_touch_interaction_started)
 	atlas.closed.connect(_resume)
 	atlas.pinned.connect(_pin)
@@ -190,7 +211,13 @@ func _notification(what: int) -> void:
 	if not is_node_ready() or _quitting:
 		return
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		if _transfer_dialog.visible:
+		if layout_editor.visible:
+			layout_editor.cancel()
+		elif nearby.visible:
+			nearby.cancel()
+		elif touch.hearth_skills:
+			touch.close_skills()
+		elif _transfer_dialog.visible:
 			_transfer_dialog.hide()
 			_transfer_dialog_cancelled()
 		elif atlas.visible:
@@ -212,6 +239,7 @@ func _notification(what: int) -> void:
 		await music.shutdown()
 		get_tree().quit()
 	elif what == NOTIFICATION_APPLICATION_PAUSED:
+		field.orbit.cancel()
 		controls.lock()
 		if lan.active: lan.stop("Link closed while suspended.")
 		link_panel.release_touch()
@@ -223,6 +251,7 @@ func _notification(what: int) -> void:
 				_open("root:pause")
 			save(false)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		field.orbit.cancel()
 		controls.lock()
 		if lan.active: lan.stop("Link closed on focus loss.")
 		link_panel.release_touch()
@@ -253,6 +282,7 @@ func _volume_changed(bus: String, value: float) -> void:
 		folio.message("Volume applies until exit. Local storage was unavailable.")
 
 func _apply() -> void:
+	touch.set_hearth(controls.action_left,controls.action_size,controls.action_opacity)
 	couch.refresh()
 	music.mix(controls.master,controls.music,controls.effects,controls.ambient)
 	if touch.has_method("set_high_contrast"):
@@ -263,6 +293,7 @@ func _apply() -> void:
 	folio.set_gamepad_mode(controls.gamepad)
 	backdrop.reduced = controls.reduced
 	_keys = controls.names()
+	field.touch_markers=touch_platform
 	field.dungeon_zoom = 2.0 + controls.dungeon_view
 	session.arena.set_ui(controls.text_scale,_keys)
 	if s:
@@ -272,6 +303,8 @@ func _apply() -> void:
 		hud.play(controls.text_scale,_keys,touch_platform)
 
 func _title() -> void:
+	_view_return.hide()
+	field.orbit.cancel()
 	lan.stop()
 	link_panel.close()
 	wayglass.close()
@@ -301,6 +334,9 @@ func _title() -> void:
 	hud.set_update_available(pages.update_available)
 
 func _activate() -> void:
+	touch.set_combat(false)
+	_door_hold=0.0
+	field.orbit.reset_view(true)
 	s = session.s
 	CopyBookmark.choose(_home_archive,archive,s)
 	if archive == _home_archive:
@@ -350,6 +386,9 @@ func _checkpoint() -> void:
 		save(false)
 
 func _resume(clear_story: bool = true) -> void:
+	nearby.hide()
+	layout_editor.hide()
+	field.orbit.cancel()
 	_leave_link()
 	wayglass.close()
 	_close_creator()
@@ -371,6 +410,8 @@ func _resume(clear_story: bool = true) -> void:
 		_target()
 
 func _open(route: String, replace: bool = false) -> void:
+	_view_return.hide()
+	field.orbit.cancel()
 	if route == "root:settings" and not replace and not stack.has(route):
 		_options_group = "Display"
 	if route not in ["root:transfer","root:review_file"]:
@@ -456,6 +497,8 @@ func _wear_look(look: Dictionary) -> void:
 	_back()
 
 func _show() -> void:
+	nearby.hide()
+	layout_editor.hide()
 	_leave_link()
 	couch.release()
 	wayglass.close()
@@ -466,6 +509,21 @@ func _show() -> void:
 	hud.hide()
 	controls.lock()
 	var route: String = stack.back()
+	if route=="root:touch_layout":
+		folio.close()
+		layout_editor.open_layout(controls.action_left,controls.action_size,controls.action_opacity,controls.text_scale)
+		return
+	if route=="root:nearby":
+		folio.close()
+		var choices:Array[Dictionary]=[]
+		for a:Dictionary in targets:
+			var title:=short_target(a,str(a.name))
+			choices.append({"title":title,"action":_touch_verb(a),"anchor":a})
+		if choices.size()<=1:
+			_back()
+			return
+		nearby.present(field,choices,_choice,controls.text_scale)
+		return
 	if route in ["root:link","root:visitor"]:
 		var visitor := route=="root:visitor"
 		if not _lan_available() or visitor!=(s==null):
@@ -503,6 +561,8 @@ func _show() -> void:
 				"detail":"Guide their lantern. No local record needed.","icon":"lantern"})
 		if route=="root:pause" and s and s.mode!="arena":
 			data.rows.insert(2,s.row("go:root:wayglass","Wayglass","Crossings, family, magic and research","waystone"))
+			if s.mode=="room" and s.place=="moon_walk":
+				data.rows.insert(2,s.row("do:leave","Call the shuttle","Return to the Observatory","moon"))
 			# The handbook is on the Wayglass. Preserve the fourth position for
 			# the existing controller shortcut to Your life here.
 			data.rows = data.rows.filter(func(r: Dictionary)->bool:return r.id!="page:guide")
@@ -519,6 +579,8 @@ func _show() -> void:
 				data.rows.append(s.row("go:root:link","Lantern co-op","Local network or private relay · A friend guides the lantern","lantern"))
 		if route=="root:rest" and Homelife.available(s):
 			Homelife.decorate(s,data)
+			if field.use_3d and s.flags.get("southbank",false) and s.near("bed"):
+				data.rows.insert(1,s.row("do:daybreak","A morning in Haven","Wake at seven · Dress and make breakfast","bed"))
 			data.beside_world = field.use_3d
 			data.rows.insert(1,s.row("do:back_room","Cedar washroom","Rain cistern, shower and linen cupboard","door"))
 			if preload("res://journey/waterworks.gd").can_wash(s):
@@ -556,6 +618,7 @@ func _show() -> void:
 			data.rows.append(s.row("go:covenant:altar","Say a prayer","","mark"))
 		if route=="story:water" and preload("res://journey/waterworks.gd").near_well(s):
 			data.rows.append(s.row("go:water:well","Draw a household pail","","gear"))
+			if field.use_3d:data.beside_world=true
 		if group in ["water","pantry","family","stable"] and field.use_3d and (route!="family:evening" or (s.mode=="room" and s.place=="home")):
 			if route=="family:evening":
 				data.erase("vignette")
@@ -573,7 +636,7 @@ func _show() -> void:
 		if chapter and chapter != str(s.flags.get("resume_story","")):
 			s.flags.resume_story = chapter
 			_checkpoint()
-	if route == "social:npc:marcus" and s.mode == "field" and s.region == 0 and not s.flags.get("injured",false):
+	if route == "social:npc:marcus" and Session.Community.can_spar(s):
 		data.rows.append(s.row("do:rematch:marcus","Spar with Marcus","First to two guard breaks.","gear"))
 	if s:
 		while not s.messages.is_empty():
@@ -584,6 +647,11 @@ func _show() -> void:
 		_receipt = archive.warning
 	if route == "social:tavern" and s and s.mode=="room" and s.place=="tavern":
 		data["beside_world"] = true
+	if route=="root:pause" and s:
+		data.hearth_day=s.day
+		data.hearth_minute=s.minute
+		data.hearth_place=hud._heading if hud._heading!="" else Session.REGIONS[s.region]
+		data.hearth_arena=s.mode=="arena"
 	folio.open_panel(route,data,controls.text_scale,_receipt)
 	_receipt = ""
 
@@ -636,6 +704,9 @@ func _settings_tab(section: String) -> void:
 func _select(id: String) -> void:
 	if stack.is_empty():
 		return
+	if id=="touch_layout" and stack.back()=="root:pause":
+		_open("root:touch_layout")
+		return
 	if id.begins_with("settings_tab:"):
 		music.cue("ui")
 		_settings_tab(id.trim_prefix("settings_tab:"))
@@ -663,10 +734,37 @@ func _select(id: String) -> void:
 			if int(s.flags.eco.log.get(fish,{}).get("caught",0)) > caught:
 				field.angling.landed(pool,fish)
 		else:
+			if group=="craft" and Session.HavenDay.locked(s) and id.get_slice(":",0) in ["make","eat"]:
+				_resume()
+				hud.toast("Finish the current action first.")
+				return
+			if group=="craft" and id.begins_with("eat:") and id!="eat:poultice" and Nutrition.eat_phase(s)>=0.:
+				folio.message("Finish this bite first.")
+				return
+			var exchange := group == "social" and id.begins_with("cash:")
+			var quote: int = s.social.market.rev if exchange else -1
+			var changing_kit := group == "craft" and id.get_slice(":",0) in ["gear-equip","gear-unequip"]
+			var kit: Dictionary = s.craft.gear if changing_kit else {}
+			var weapon: String = kit.get("equipped_weapon","")
+			var armor: String = kit.get("equipped_armor","")
 			result = session.modules[group].act(s,id)
-		if group in ["family","water","stable","school","science","expedition","clinic","bath","party","posts"] or (group=="covenant" and id.begins_with("vow:")) or (group=="pantry" and result=="page:store"):
+			var crafted := group == "craft" and id.begins_with("make:") and result == "back"
+			var equipped: bool = changing_kit and (kit.equipped_weapon != weapon or kit.equipped_armor != armor)
+			if (exchange and s.social.market.rev != quote) or crafted or equipped or result == "plot_changed":
+				_checkpoint()
+			if group=="craft" and id.begins_with("eat:") and result=="back":
+				# Successful meals begin in the world. Failed attempts and
+				# medicine leave the pack open.
+				_resume()
+				_checkpoint()
+				return
+			if result=="close" and ((group=="craft" and id.begins_with("kindling:")) or (group=="social" and id.begins_with("bar:") and id.get_slice(":",2)=="broth") or (group=="social" and id.begins_with("coppice:"))):
+				_checkpoint()
+		if (group in ["street","family","water","stable","school","science","expedition","clinic","bath","party","posts"] and result!="do:shift") or (group=="covenant" and id.begins_with("vow:")) or (group=="pantry" and result=="page:store"):
 			_checkpoint()
-		if group == "story" or (group=="mark" and id.begins_with("lesson:")) or (group == "social" and id.begins_with("remember:")) or (group == "mines" and id.begins_with("pledge:")) or (group == "beyond" and (id.begins_with("shadow:") or id == "shadow_research")):
+		if group=="social" and id.begins_with("blade:") and result=="close":
+			_checkpoint()
+		if group == "story" or (group=="mark" and id.begins_with("lesson:")) or (group == "social" and id.begins_with("remember:")) or (group == "mines" and id.get_slice(":",0) in ["pledge","keep","share","refund"]) or (group == "beyond" and (id.begins_with("shadow:") or id == "shadow_research")):
 			_checkpoint()
 		_dispatch(result,true)
 
@@ -684,10 +782,14 @@ func _web_transfer_selected(bytes: PackedByteArray) -> void:
 	if _transfer_mode != "web_import" or s != null or stack.is_empty() or stack.back() != "root:transfer":
 		return
 	_transfer_mode = ""
-	var branch := "sync_branch_" + Crypto.new().generate_random_bytes(12).hex_encode()
-	var transfer := Transfer.new()
-	_receipt = "Imported as a separate branch. Choose it below to play." if transfer.import_bytes(bytes,branch,1) else transfer.error
-	_show()
+	_compare_file(bytes)
+
+func _compare_file(bytes: PackedByteArray) -> void:
+	_receipt = _file_review.stage(bytes,archive)
+	if _receipt.is_empty():
+		_open("root:review_file")
+	else:
+		_show()
 
 func _web_transfer_failed(reason: String) -> void:
 	if _transfer_mode == "web_import":
@@ -757,10 +859,10 @@ func _transfer_file_selected(uri: String) -> void:
 			var bytes := input.get_buffer(length)
 			var read_ok := bytes.size() == length and input.get_error() == OK
 			input.close()
-			_receipt=_file_review.stage(bytes,archive) if read_ok else "Incomplete document read. Nothing was imported."
-			if _receipt.is_empty():
-				_open("root:review_file")
+			if read_ok:
+				_compare_file(bytes)
 				return
+			_receipt = "Incomplete document read. Nothing was imported."
 	else:
 		var bytes := transfer.read_record(_transfer_source,_transfer_slot)
 		if bytes.is_empty():
@@ -797,10 +899,10 @@ func _transfer_file_selected(uri: String) -> void:
 	_show()
 
 func _transfer_selected(folder: String) -> void:
-	if s != null or _transfer_mode.is_empty():
-		return
+	if _transfer_mode not in ["export_record","import_record"]:return
 	var op := _transfer_mode
 	_transfer_mode = ""
+	if s!=null or stack.is_empty() or stack.back()!="root:transfer":return
 	var id := Crypto.new().generate_random_bytes(12).hex_encode()
 	var transfer := Transfer.new()
 	if op == "export_record":
@@ -808,12 +910,12 @@ func _transfer_selected(folder: String) -> void:
 		_receipt = "Export saved to " + destination if transfer.export_record(_transfer_source,_transfer_slot,destination) else transfer.error
 		_show()
 	elif op == "import_record":
-		var branch_name := "sync_branch_" + id
-		if transfer.import_record(folder,branch_name,1):
-			_receipt = "Imported as a separate branch. Choose it below to play."
-		else:
+		var bytes := transfer.read_export(folder)
+		if bytes.is_empty():
 			_receipt = transfer.error
-		_show()
+			_show()
+		else:
+			_compare_file(bytes)
 
 func _update_checked(result: Dictionary) -> void:
 	pages.update_status = str(result.get("message","Update check failed."))
@@ -982,6 +1084,9 @@ func _load_main_record(slot: int, direct: bool = false) -> void:
 		_receipt = origin.error
 		_open("root:load")
 		return
+	_restore_record(origin,loaded)
+
+func _restore_record(origin: Archive, loaded: State) -> void:
 	archive=origin
 	pages.archive=origin
 	session.restore(loaded)
@@ -1006,6 +1111,17 @@ func _root(id: String) -> void:
 	var kind := id.get_slice(":",0)
 	var value := id.get_slice(":",1)
 	match kind:
+		"recover":
+			if s != null or stack.is_empty(): return
+			var outcome: Dictionary = pages.recovery.act(archive, str(stack.back()), id)
+			if outcome.has("state"):
+				_restore_record(archive, outcome.state)
+			elif outcome.has("route"):
+				_open(outcome.route)
+			elif outcome.has("error"):
+				_receipt = outcome.error
+				_open("root:load")
+			return
 		"posture":
 			if s and stack.back()=="root:movement":
 				_resume()
@@ -1064,10 +1180,14 @@ func _root(id: String) -> void:
 		"mac_update":
 			_open_mac_update()
 			return
-		"confirm_copy":
+		"confirm_copy","play_copy","play_here":
 			if s!=null or stack.is_empty() or stack.back()!="root:review_file":return
-			_receipt=_file_review.accept(id)
-			if not _receipt.is_empty():_back()
+			var choice := _file_review.choose(id,archive)
+			if choice.has("state"):
+				_restore_record(choice.archive,choice.state)
+			elif choice.has("message"):
+				_receipt=choice.message
+				_back()
 			return
 		"single_file":
 			if s!=null or stack.is_empty() or stack.back()!="root:transfer" or not _transfer_mode.is_empty() or OS.has_feature("mobile") or OS.has_feature("web"):return
@@ -1134,15 +1254,7 @@ func _root(id: String) -> void:
 				_receipt = candidate.error
 				_show()
 				return
-			archive = candidate
-			pages.archive = archive
-			session.restore(loaded_branch)
-			_activate()
-			hud.toast(candidate.warning)
-			if s.flags.has("resume_story") and s.mode != "arena":
-				var saved_page := session.story.resume_page(s,str(s.flags.resume_story))
-				if saved_page != "":
-					_open("story:" + saved_page)
+			_restore_record(candidate,loaded_branch)
 			return
 		"slot":
 			pages.slot = int(value)
@@ -1161,7 +1273,7 @@ func _root(id: String) -> void:
 				if is_instance_valid(creator):
 					creator.call("save_failed",archive.error)
 				return
-			session.begin(pages.slot,pages.world_seed,int(value),s if pages.branch else null)
+			session.begin(pages.slot,pages.world_seed,int(value),s if pages.branch else null,field.use_3d)
 			Appearance.apply(session.s,_journey_look)
 			session.s.flags.resume_story = session.story.resume_page(session.s,"intro")
 			session.s.flags.assist = controls.assists
@@ -1264,15 +1376,23 @@ func _command(id: String) -> void:
 			_render(0)
 		"shift":
 			if s.mode=="room" and s.place=="skyline" and s.near("tram"):
-				session.advance(60)
+				session.spend_time(60,true)
+				s.flags.crossing_tram=s.day
 				s.notify("Tram shift complete · +18 gold")
 				_checkpoint()
 			elif s.mode=="room" and s.place=="rainmarket" and s.near("market_bus"):
-				session.advance(60)
+				session.spend_time(60,true)
+				s.flags.market_shift=s.day
 				s.notify("Platform shift complete · +12 gold")
 				_checkpoint()
 		"exit": session.leave()
 		"home": session.go_home()
+		"daybreak":
+			if s.mode=="room" and s.place=="home" and s.near("bed") and s.flags.get("southbank",false):
+				session.rest(true)
+				field.orbit.reset_view(true)
+				_choice=0
+				_target()
 		"sleep":
 			if s.near("bed") or s.near("hearth"):
 				session.rest()
@@ -1299,14 +1419,29 @@ func _command(id: String) -> void:
 				hud.toast("Build outdoors, clear of combat.")
 		"map": _map()
 
+func _dungeon_objective(track:String) -> String:
+	var objective := "Find the shrine" if track == "shrine" else "Reach the stairs"
+	if track == "shrine" and s.place == "dungeon0" and s.floor_no == 2 and session.puzzle._rule(s) == 1:
+		objective = "Open the three drains"
+	if track == "stairs" and s.difficulty > 0 and not session.combat.cleared(s):
+		objective = "Defeat one foe to open the stairs"
+	if session.beyond.status(s) != "":
+		objective += "   ·   " + session.beyond.status(s)
+	return objective
+
 func _map() -> void:
+	_view_return.hide()
+	field.orbit.cancel()
 	touch.set_active(false)
 	controls.lock()
 	hud.hide()
 	field.hide()
 	var target_id := "shadow_exit" if s.mode == "shadow_field" else session.story.target(s)
 	var objective := "Return through the gate at the crossroads" if s.mode == "shadow_field" else session.story.objective(s)
-	atlas.open_map(s,session.world,target_id,objective,controls.text_scale)
+	if field.use_3d and s.mode=="dungeon":
+		target_id="stairs" if session.puzzle.solved(s) else "shrine"
+		objective=_dungeon_objective(target_id)
+	atlas.open_map(s,session.world,target_id,objective,controls.text_scale,field.use_3d)
 
 func _pin(id: String) -> void:
 	_choice=0
@@ -1348,6 +1483,77 @@ func _target() -> void:
 	target = targets[_choice % targets.size()] if targets.size() else {}
 	_chosen_object = target if _choice != 0 else {}
 
+func _save_hand_layout(left:bool,percent:int,opacity:int)->void:
+	var old:=[controls.action_left,controls.action_size,controls.action_opacity]
+	controls.action_left=left
+	controls.action_size=percent
+	controls.action_opacity=opacity
+	if not controls.save_config(false):
+		controls.action_left=old[0]
+		controls.action_size=old[1]
+		controls.action_opacity=old[2]
+		_receipt="Could not save touch settings. Check available storage."
+	_apply()
+	_back()
+
+func _walk_action(a:Dictionary)->bool:
+	if not field.use_3d:return false
+	if a.id=="dungeon0" and s.mode=="field" and s.story.arrivals.has(0) and s.unlocked==0 and int(s.travel.get("floor:dungeon0",1))==1:
+		hud.toast("Walk between the rails to descend.")
+		return true
+	if a.id=="exit" and MineWalk.first(s):
+		hud.toast("Follow the rising rails back to daylight.")
+		return true
+	return false
+
+func _touch_verb(a:Dictionary)->String:
+	if a.id=="dungeon0" and s.story.arrivals.has(0) and s.unlocked==0:
+		return "Mine lift" if s.travel.get("floor:dungeon0",1)>1 else "Mine path"
+	if a.id=="exit" and MineWalk.first(s):return "Way out"
+	match a.id:
+		"well":return "Draw water" if not s.story.get("water",false) or session.water.stage(s)==0 else "Use well"
+		"home":return "Enter farmhouse"
+		"hearth":return "Use hearth" if s.story.get("ember",false) else "Take ember"
+		"workbench":return "Use bench"
+		"bed":return "Rest"
+		"exit":return "Leave"
+		"tree":return session.eco.timber.label(s)
+		"stairs":return "Descend"
+	var label:=short_target(a,str(a.name))
+	match a.kind:
+		"npc":return "Talk to "+label.get_slice("  ",0).get_slice(" •",0)
+		"dungeon":return "Enter "+label
+	return label
+
+func _hearth_request(id:String)->void:
+	if not s or paused() or Session.HavenDay.locked(s):return
+	if id=="nearby":
+		_target()
+		if targets.size()>1:_open("root:nearby")
+		return
+	if id in ["pause","inventory"]:_action(id)
+
+func _pick_confirmed(chosen:Dictionary)->void:
+	if stack.is_empty() or stack.back()!="root:nearby":return
+	var candidate:Dictionary={}
+	for a:Dictionary in session.candidates():
+		if a.id==chosen.id and a.kind==chosen.kind and a.p==chosen.p:
+			candidate=a
+			break
+	_resume()
+	if candidate.is_empty() or Session.HavenDay.locked(s):
+		hud.toast("Out of reach")
+		return
+	touch.set_combat(false)
+	_target()
+	_choice=targets.find(candidate)
+	if _choice<0:
+		_choice=0
+		return
+	target=targets[_choice]
+	_chosen_object=target
+	if not _walk_action(target):_dispatch(session.eco.timber.use(session,target))
+
 func _action(id: String) -> void:
 	if not stack.is_empty() or atlas.visible:
 		return
@@ -1364,7 +1570,7 @@ func _action(id: String) -> void:
 			_dispatch(Pages.LINKS[id])
 		return
 	if id == "eat_quick":
-		if not paused() and s.mode != "arena" and Nutrition.eat_best(s):
+		if not paused() and not Session.HavenDay.locked(s) and s.mode != "arena" and Nutrition.eat_best(s):
 			_checkpoint()
 		return
 	if build:
@@ -1379,11 +1585,12 @@ func _action(id: String) -> void:
 		return
 	match id:
 		"interact":
+			if Session.HavenDay.locked(s):return
 			if Session.Watch.interact(s):
 				_checkpoint()
 				return
 			_target()
-			if not target.is_empty():
+			if not target.is_empty() and not _walk_action(target):
 				_dispatch(session.eco.timber.use(session,target))
 		"next":
 			_target()
@@ -1398,7 +1605,36 @@ func _action(id: String) -> void:
 			if Pages.LINKS.has(id):
 				_dispatch(Pages.LINKS[id])
 
+func _allow_orbit() -> bool:
+	return field.use_3d and _app_focused and not paused() and s.mode!="arena" and not folio.visible and not link_panel.visible and not wayglass.visible
+
+func _orbit_capture(event: InputEvent) -> bool:
+	var orbit := field.orbit
+	var bounds := get_viewport().get_visible_rect().size
+	if event is InputEventScreenDrag and orbit.owns(event.index):
+		orbit.slide(event.index,event.position,bounds)
+		return true
+	if event is InputEventScreenTouch and (not event.pressed or event.canceled) and orbit.owns(event.index):
+		if orbit.end(event.index,event.position,event.canceled):
+			_pick_near(event.position,false)
+		return true
+	if event is InputEventKey and event.keycode==KEY_HOME and event.pressed and not controls.keys.values().has(KEY_HOME):
+		if not event.echo:orbit.reset_view()
+		return true
+	if not (couch.enabled and not couch.remote_control) and orbit.controller(event):
+		if event is InputEventJoypadMotion and absf(event.axis_value)>orbit.DEAD_ZONE and not controls.gamepad:
+			controls.gamepad=true
+			controls.touch=false
+			_apply()
+		return true
+	return orbit.pointer(event,bounds,false)
+
 func _input(event: InputEvent) -> void:
+	if nearby.visible or layout_editor.visible:return
+	if touch.hearth_skills and (event.is_action_pressed("ui_cancel") or event.is_action_pressed("ed_pause")):
+		touch.close_skills()
+		get_viewport().set_input_as_handled()
+		return
 	# A release over a GUI control must end a physical attack as well.
 	if event is InputEventMouseButton and (not event.pressed or event.canceled):
 		controls.pointer(event)
@@ -1426,7 +1662,10 @@ func _input(event: InputEvent) -> void:
 				if not stack.is_empty() and stack.back() == "root:keys" and _rebind.is_empty():
 					# A new input device changes the visible controls in place.
 					_show()
-	if s and not paused() and s.mode!="arena" and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed:
+	if _allow_orbit() and _orbit_capture(event):
+		get_viewport().set_input_as_handled()
+		return
+	if s and not Session.HavenDay.locked(s) and not paused() and s.mode!="arena" and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed and not event.alt_pressed and not event.meta_pressed:
 		if not controls.keys.values().has(event.keycode) and (MOVES.has(event.keycode) or event.keycode==KEY_L):
 			if event.keycode==KEY_L:
 				_open("root:wayglass")
@@ -1499,11 +1738,22 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not s or not stack.is_empty() or folio.visible or atlas.visible or not _app_focused:
 		return
+	if _allow_orbit():
+		# Waiting until GUI routing completes keeps map, prompt and toolbar
+		# taps out of the camera gesture. Once captured, drags stay ours.
+		if event is InputEventScreenTouch and event.pressed and not event.canceled:
+			if touch.owns_point(event.position):return
+			field.orbit.begin(event.index,event.position)
+			get_viewport().set_input_as_handled()
+			return
+		if field.orbit.pointer(event,get_viewport().get_visible_rect().size,true):
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseButton and event.pressed and not event.canceled:
 		# Keep deliberate taps on nearby world objects. An emulated click
 		# must never steer combat, place a block or fall through the pad.
 		var synthetic := event.device == InputEvent.DEVICE_ID_EMULATION
-		if synthetic and (build or touch.owns_point(event.position)):return
+		if synthetic and (field.use_3d or build or touch.owns_point(event.position)):return
 		if not build and not synthetic:controls.pointer(event)
 		if s.mode=="arena":return
 		if build:
@@ -1514,28 +1764,38 @@ func _unhandled_input(event: InputEvent) -> void:
 				_action("pause")
 			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			var nearest := 58.0
-			var hit: Dictionary = {}
-			var sign_id := ""
-			if field.use_3d and s.mode=="room" and is_instance_valid(field._scene):
-				sign_id = preload("res://pilgrimage3d/shop_signs.gd").pick(s.place,event.position,field._scene.project)
-			if sign_id!="": _ignore_pointer = true
-			for a: Dictionary in targets:
-				if sign_id!="":
-					if a.kind=="district" and a.id==sign_id and s.near(sign_id):
-						hit = a
-						break
-					continue
-				var foot := field.project(Vector2(a.p))
-				var door := field.interaction_point(a)
-				var point: Vector2 = event.position + Vector2(0,28)
-				var distance := minf(point.distance_to(foot),point.distance_to(door))
-				if distance < nearest:
-					nearest = distance
-					hit = a
-			if not hit.is_empty():
-				_ignore_pointer = true
-				_dispatch(session.eco.timber.use(session,hit))
+			_pick_near(event.position,not synthetic)
+
+func _pick_near(point_screen: Vector2, physical: bool) -> void:
+	if Session.HavenDay.locked(s):return
+	var nearest := 58.0
+	var hit: Dictionary = {}
+	var sign_id := ""
+	if field.use_3d and s.mode=="room" and is_instance_valid(field._scene):
+		sign_id = preload("res://pilgrimage3d/shop_signs.gd").pick(s.place,point_screen,field._scene.project)
+	if sign_id!="" and physical: _ignore_pointer = true
+	for a: Dictionary in targets:
+		if sign_id!="":
+			if a.kind=="district" and a.id==sign_id and s.near(sign_id):
+				hit = a
+				break
+			continue
+		var foot := field.project(Vector2(a.p))
+		var door := field.interaction_point(a)
+		var point: Vector2 = point_screen + Vector2(0,28)
+		var distance := minf(point.distance_to(foot),point.distance_to(door))
+		if field.use_3d and a.has("approach") and is_instance_valid(field._scene):
+			# Accept a touch on the actual opening, from threshold to lintel.
+			var lip:Vector2=field._scene.interaction(a)
+			var head:Vector2=field._scene.project(lip,1.86)
+			if field.get_viewport_rect().has_point(door) and head.is_finite():
+				distance=minf(distance,point_screen.distance_to(Geometry2D.get_closest_point_to_segment(point_screen,door,head)))
+		if distance < nearest:
+			nearest = distance
+			hit = a
+	if not hit.is_empty():
+		if physical:_ignore_pointer = true
+		if not _walk_action(hit):_dispatch(session.eco.timber.use(session,hit))
 
 func _teach_control(action:String)->void:
 	if not controls.touch or not s or s.mode=="arena" or build or not s.flags.get("hints",true):return
@@ -1545,10 +1805,52 @@ func _teach_control(action:String)->void:
 	match action:
 		"switch":tip="Swap switches between weapons in your pack."
 		"imprint":tip="Mark casts your spell. See Mark › Field magic."
-		"next":tip="Next highlights another target. Tap Use to interact."
+		"next":tip="Next highlights another target. Confirm the named action."
 		_:return
 	s.flags[flag]=true
 	hud.teach(tip)
+
+# Hold the same direction through the threshold. The visible door and road
+# stay in place. The controls keep their current ownership and lens heading.
+func _threshold(dt:float,move:Vector2)->void:
+	if field.use_3d and not paused() and MineWalk.step(session,move):
+		_door_hold=0.
+		_choice=0
+		_chosen_object={}
+		_target()
+		return
+	if not field.use_3d or s.mode=="arena" or paused() or s.battle.get("aggro",false) or s.battle.swing>0:
+		_door_hold=0.0
+		return
+	var door:=""
+	var large:bool=s.flags.get("southbank",false)
+	if s.mode=="field" and move.length()>.12 and move.normalized().y<-.74:
+		for id:String in ["home","tavern","shop"]:
+			var building:=session.world.lookup(id)
+			if building.is_empty():continue
+			var offset:=s.pos-Vector2(building.p)
+			if absf(offset.x)<.50 and offset.y>1.4 and offset.y<1.97:
+				door=id
+				break
+	var entering:=door!=""
+	var leaving:=s.mode=="room" and s.place in ["home","tavern","shop"] and absf(s.pos.x)<.5 and s.pos.y>(4.94 if large else 3.0) and move.length()>.12 and move.normalized().y>.74
+	if not entering and not leaving:
+		_door_hold=0.0
+		return
+	_door_hold+=dt
+	if _door_hold<.24:return
+	_door_hold=0.0
+	if entering:
+		session.enter(door)
+		s.facing=Vector2.UP
+	else:
+		session.leave()
+		s.facing=Vector2.DOWN
+	if not large:
+		field.orbit.reset_view(true)
+		controls.lock()
+	_choice=0
+	_target()
 
 func _physics_process(dt: float) -> void:
 	if _quitting:
@@ -1557,18 +1859,22 @@ func _physics_process(dt: float) -> void:
 		return
 	var move := controls.motion()
 	if s.mode != "arena":
-		move = field.direction(move)
-	var aim := field.direction(get_viewport().get_mouse_position() - field.project(s.pos))
+		if field.use_3d:
+			move=touch.travel_axis(move)
+		move = field.direction(move)*minf(1.,move.length())
+	var aim := field.aim_at(s.pos, get_viewport().get_mouse_position())
 	var click := not _ignore_pointer and get_viewport().gui_get_hovered_control() == null
 	var command := controls.read(move,aim,click)
 	if Session.Bath.bathing(s): command={"move":Vector2.ZERO}
 	couch.step(s,field,dt)
 	if command.get("switch",false):_teach_control("switch")
 	if command.get("imprint",false):_teach_control("imprint")
+	s.set_meta(&"listener_right", Vector2.RIGHT if s.mode == "arena" else field.direction(Vector2.RIGHT))
 	var response := session.step(dt,command)
+	if response.is_empty():_threshold(dt,command.get("move",Vector2.ZERO))
 	session.eco.timber.step(session,dt)
 	if s.mode != "arena" and Engine.get_physics_frames() % 15 == 0 and hud.quiet():
-		var line := Guide.cue(s,_keys,controls.gamepad,controls.touch)
+		var line := Guide.cue(s,_keys,controls.gamepad,controls.touch,field.use_3d)
 		if line:
 			hud.toast(line)
 	if response != "":
@@ -1599,7 +1905,7 @@ func _process(dt: float) -> void:
 	music.update(s,not stack.is_empty() or atlas.visible)
 	touch.set_arena_mode(s!=null and s.mode=="arena")
 	touch.set_build_mode(not build.is_empty())
-	touch.set_active(touch_platform and _app_focused and s != null and stack.is_empty() and not atlas.visible)
+	touch.set_active(touch_platform and _app_focused and s != null and stack.is_empty() and not atlas.visible and not Session.HavenDay.locked(s))
 	if s:
 		_render(dt)
 
@@ -1618,6 +1924,15 @@ func _draw_arena() -> void:
 func _render(dt: float) -> void:
 	if is_instance_valid(creator) and creator.visible:
 		return
+	if _allow_orbit():
+		if couch.enabled and not couch.remote_control:field.orbit.cancel_pad()
+		field.orbit.advance(dt,controls.reduced)
+		# Close inspection must never obscure an ambush.
+		if s.battle.get("aggro",false):
+			field.orbit.zoom=minf(field.orbit.zoom,1.68)
+			field.orbit.target_zoom=minf(field.orbit.target_zoom,1.68)
+	else:
+		field.orbit.cancel()
 	# Shrine-completion guidance belongs only to the floor where it was issued.
 	var location := "%s|%s|%d" % [s.mode,s.place,s.floor_no]
 	if _toast_location != "" and location != _toast_location:
@@ -1634,7 +1949,16 @@ func _render(dt: float) -> void:
 	_note_seconds = maxf(0.0,_note_seconds-dt)
 	_arena_note.visible = solo and _note_seconds > 0.0 and free
 	field.visible = not solo
-	hud.visible = not solo and free
+	var close: bool = field.use_3d and not solo and free and build.is_empty() and field.orbit.zoom>=3.72 and not s.battle.get("aggro",false)
+	hud.visible = not solo and free and not close
+	_view_return.visible = close
+	if close:
+		var safe := Touch.safe_bounds(get_viewport().get_visible_rect().size)
+		var scale_ui := maxf(1.0,controls.text_scale)
+		var edge := 192.0 if touch.compact_mode() else 108.0 if touch_platform else 48.0
+		_view_return.add_theme_font_size_override("font_size",roundi(maxf(18.0*scale_ui,edge*0.225)))
+		_view_return.size=Vector2(maxf(edge*1.75,136*scale_ui),edge)
+		_view_return.position=Vector2(safe.end.x-14-_view_return.size.x,safe.position.y+14)
 	if solo:
 		hud.relief.hide()
 		session.arena.present_3d(stage,s,get_viewport().get_visible_rect().size,controls.reduced,field.use_3d)
@@ -1652,7 +1976,8 @@ func _render(dt: float) -> void:
 		if not stop.is_empty() and s.near(station_id):
 			field.market_focus=Vector2(stop.p)
 	field.kitchen_dt = dt
-	field.water_route = sheet if field.use_3d and sheet.begins_with("water:") else ""
+	var first_draw := sheet=="story:water" and preload("res://journey/waterworks.gd").near_well(s)
+	field.water_route = sheet if field.use_3d and (first_draw or sheet.begins_with("water:")) else ""
 	field.water_dt = dt
 	field.pantry_open = field.use_3d and sheet.begins_with("pantry:") and preload("res://craft/pantry.gd").available(s)
 	field.family_open = field.use_3d and sheet.begins_with("family:") and s.mode=="room" and s.place=="home"
@@ -1668,14 +1993,22 @@ func _render(dt: float) -> void:
 		var edge := folio.book.position
 		var viewport_size := get_viewport().get_visible_rect().size
 		field.interaction_center = Vector2(edge.x,viewport_size.y)*0.5 if viewport_size.x >= viewport_size.y else Vector2(viewport_size.x,edge.y)*0.5
+		if folio.book.has_method("scene_center"):
+			field.interaction_center=folio.book.scene_center()
+	if field.use_3d and is_instance_valid(field._scene) and is_instance_valid(field._scene._cast):
+		var direct_touch:=touch_platform and controls.touch and not controls.gamepad
+		field._scene._cast.hearth_sheathed=direct_touch and not touch.hearth_combat
+		field._scene._cast.hearth_combat=direct_touch and touch.hearth_combat
 	field.refresh(s,target,build,cursor,preview == "",controls.reduced)
 	couch.draw(s,field,controls.reduced)
-	if not free:
+	if not free or close:
 		field.set_guidance({},false)
 		return
 	while not s.messages.is_empty():
 		hud.toast(s.messages.pop_front())
 	var title: String = Session.REGIONS[s.region]
+	if s.mode=="field" and session.world.atlas.northgate and Rect2(preload("res://community/northgate.gd").bounds(s)).has_point(s.pos):
+		title="Northgate"
 	var prompt := ""
 	var warning := Session.Wilds.status(s)
 	var illness := Session.Clinic.status(s)
@@ -1716,22 +2049,53 @@ func _render(dt: float) -> void:
 		if s.place == "strata":
 			title = session.mines.status(s) + "  ·  %d" % s.floor_no
 		track = "stairs" if session.puzzle.solved(s) else "shrine"
-		objective = "Find the shrine" if track == "shrine" else "Reach the stairs"
-		if track == "shrine" and s.place == "dungeon0" and s.floor_no == 2 and session.puzzle._rule(s) == 1:
-			objective = "Open the three drains"
-		if track == "stairs" and s.difficulty > 0 and not session.combat.cleared(s):
-			objective = "Defeat one foe to open the stairs"
-		if session.beyond.status(s) != "":
-			objective += "   ·   " + session.beyond.status(s)
+		objective = _dungeon_objective(track)
+		if MineWalk.first(s) and s.pos.y>11.5:
+			objective="Descend the rails" if s.facing.y<=0. else "Return to Haven"
+			if s.facing.y>0.:track=""
+	var morning:=Session.HavenDay.hint(s)
+	if not morning.is_empty():
+		track=""
+		objective=morning
 	var destination := session.world.lookup(track)
-	field.set_guidance(destination,free,controls.text_scale)
+	var turn:=_street_guide.guide(s,destination)
+	var route3d:Dictionary=_path_3d.guide(s,session.world,destination,dt) if field.use_3d else {}
+	var nav_point:=Vector2(turn.p) if field.use_3d and turn.get("id","")=="turn" else Vector2.INF
+	if not route3d.is_empty():
+		nav_point=Vector2(route3d.p)
+		var at_lip:bool=route3d.status=="arrived" or (route3d.status=="route" and route3d.remaining==1)
+		if at_lip and route3d.status!="arrived":
+			nav_point=Vector2(_path_3d.lip(destination,session.world.interior))
+		turn={"id":destination.id,"name":destination.name,"kind":"passage","p":nav_point}
+		if route3d.status=="route" and not at_lip and nav_point.distance_to(Vector2(destination.p))>1.05:
+			turn.id="passage"
+			turn.name="Passage" if s.mode=="dungeon" else "Approach"
+	# Road turns are already in the objective ribbon. Floating a second
+	# town label here obscured the person standing at the anvil.
+	var quiet_turn:bool=Session.HavenDay.active(s) and (turn.get("id","")=="turn" or s.battle.get("aggro",false)==true)
+	field.set_guidance(turn,free and not quiet_turn,controls.text_scale)
 	var vector := Vector2.ZERO
 	if destination:
-		vector = field.interaction_point(destination) - field.project(s.pos)
+		vector = field.interaction_point(turn) - field.project(s.pos)
+		if field.use_3d and is_instance_valid(field._scene) and field._scene.following:
+			var delta3:Vector2=field._scene.interaction(turn)-s.pos
+			var azimuth:=Vector2(delta3.dot(field._scene._right),delta3.dot(field._scene._down))
+			vector=azimuth.normalized()*100. if delta3.length_squared()>.0001 and route3d.get("status")!="arrived" else Vector2.ZERO
 		if s.mode == "field" and s.flags.get("pin","") != "":
 			objective = "Pinned  ·  " + destination.name
 		var distance := ceili(s.pos.distance_to(Vector2(destination.p)))
-		if s.mode == "dungeon":
+		if turn.get("id","")=="turn":
+			objective+="  ·  "+str(turn.name)
+		if not route3d.is_empty():
+			if route3d.status=="route":
+				objective+="  ·  %d m"%route3d.remaining
+			elif route3d.status=="unreachable":
+				objective+="  ·  Path blocked"
+				field.set_guidance({},false)
+				vector=Vector2.ZERO
+			elif route3d.status=="bearing":
+				objective+="  ·  %d m direct"%distance
+		elif s.mode == "dungeon":
 			var route: Dictionary = path_guidance.guidance(s,session.world,Vector2i(destination.p),dt)
 			if route.status == "route" and not route.path.is_empty():
 				var direction: Vector2 = field.project(Vector2(route.path[0])) - field.project(s.pos)
@@ -1770,9 +2134,17 @@ func _render(dt: float) -> void:
 		prompt = prompt.replace("     ·     "," · ").replace("    ","  ")
 	if Session.Watch.in_reach(s):
 		prompt=_keys.interact+"  ·  Pulse shield"
+	if Session.HavenDay.locked(s):prompt=""
+	if touch_platform and build.is_empty():
+		var label:="Pulse shield" if Session.Watch.in_reach(s) else _touch_verb(target) if target else ""
+		touch.hearth_focus(label,prompt!="",targets.size()>1)
+	hud.hearth_combat=touch.hearth_combat
+	hud.hearth_contrast=controls.high_contrast
 	hud.refresh(s,title,vector,objective,prompt,warning,dt)
-	hud.relief.sync(s,session.world,track,hud._region,hud._mobile,controls.reduced,
-		field.use_3d and not hud._compact and build.is_empty() and not hud._alert.visible,hud._text)
+	hud.relief.set_heading(field._scene._down if field.use_3d and is_instance_valid(field._scene) else hud.relief.DOWN)
+	hud.relief.sync(s,session.world,"" if route3d.get("status")=="unreachable" else track,hud._region,hud._mobile,controls.reduced,
+		field.use_3d and build.is_empty() and (hud._mobile or not hud._alert.visible),hud._text,
+		field._scene if field.use_3d else null,nav_point)
 	var avoid := field.marker_exclusions
 	avoid.clear()
 	if destination and touch_platform:
@@ -1780,6 +2152,8 @@ func _render(dt: float) -> void:
 		avoid.append(hud._region)
 		for control: Control in [hud._task,hud._text,hud._alert,hud._prompt,hud.relief]:
 			if control.visible:avoid.append(control.get_rect())
+		for shortcut:Button in [hud.hearth.pack,hud.hearth.pause,hud._meal]:
+			if is_instance_valid(shortcut) and shortcut.visible:avoid.append(shortcut.get_rect())
 		for id: String in touch.visible_ids():
 			avoid.append(touch.button_rect(id))
 		var pad := touch.button_rect("left").merge(touch.button_rect("right"))
@@ -1814,5 +2188,7 @@ func _leave_link() -> void:
 	if link_panel.visible: link_panel.close()
 
 func _exit_tree() -> void:
+	if Input.joy_connection_changed.is_connected(field.orbit.on_connection):
+		Input.joy_connection_changed.disconnect(field.orbit.on_connection)
 	lan.stop()
 	couch.stop()

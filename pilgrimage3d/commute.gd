@@ -4,15 +4,18 @@ extends Node3D
 const Figure = preload("res://pilgrimage3d/figure_mesh.gd")
 const Transit = preload("res://world/transit.gd")
 const State = preload("res://core/state.gd")
-const DOOR_X := -0.81
-const PLATFORM := -5.21
-const HEIGHT := 1.59
+const DOOR_X := -1.0
+const PLATFORM := Transit.LANDING
+const HEIGHT := Transit.DECK
+const STEP := .20
+const STAIRS := 1.89
+const PACE := 2.43
 enum Pose { CONDUCTOR, PIRI, PACKED, DELIVERED, SERVING, SHARING }
-const TRAY := Vector3(0,.618,.24)
-const BUN := Vector3(0,.809,.201)
+const TRAY := Vector3(0,1.021,.324)
+const BUN := Vector3(0,1.451,.204)
 const OFFER := TRAY+Vector3(.081,.10,.016)
 const BREAK_SPOT := Vector3(2.58,0,-1.62)
-const SEAT := Vector3(.222,0,-.222)
+const SEAT := Vector3(.27,0,-.175)
 var riders: Array[MeshInstance3D] = []
 var door: Array[MeshInstance3D] = []
 var _deck: MeshInstance3D
@@ -29,6 +32,8 @@ func _init() -> void:
 		var person:=MeshInstance3D.new()
 		person.name="Piri" if i else "Conductor"
 		person.mesh=_people[i]
+		person.scale=Vector3.ONE*(.949 if i else 1.0)
+		person.extra_cull_margin=.42
 		person.material_override=person.mesh.surface_get_material(0).duplicate()
 		add_child(person)
 		riders.append(person)
@@ -36,7 +41,7 @@ func _init() -> void:
 func mount(train: Node3D) -> void:
 	if not _slab:
 		var m:=Figure.new()
-		m.box(Vector3.ZERO,Vector3(.422,1.0,.064),"68879b")
+		m.box(Vector3.ZERO,Vector3(.591,1.118,.064),"68879b")
 		m.box(Vector3(0,.16,.04),Vector3(.329,.386,.016),"243954")
 		m.box(Vector3(0,.238,.053),Vector3(.30,.138,.014),"8dd2e5")
 		m.box(Vector3(0,-.27,.04),Vector3(.40,.045,.018),"efbe6d")
@@ -59,44 +64,55 @@ static func _traveller(pose: int) -> ArrayMesh:
 	var hair:="3f252a" if piri else "402c32"
 	var scarf:="ffe4a2" if piri else "49b9af"
 	for x:float in [-1,1]:
-		m.rod(Vector3(.071*x,.474,0),Vector3(.087*x,.065,0),.068,.046,"2e2e44",6)
-		m.box(Vector3(.089*x,.056,.026),Vector3(.114,.103,.185),"38283a")
-		m.box(Vector3(.089*x,.021,.026),Vector3(.116,.025,.187),"684439")
-		if carries or pose==Pose.SHARING:
-			var elbow:=Vector3(.202*x,.578,.069)
-			var grip:=TRAY+Vector3(.157*x,-.016,-.009) if carries else BUN+Vector3(.066*x,-.06,.006)
-			m.rod(Vector3(x*.14,.77,0),elbow,.068,.056,coat)
-			var begin:=m._verts.size()
-			m.rod(elbow,grip,.057,.042,coat)
-			m.rod(elbow.lerp(grip,.61),elbow.lerp(grip,.79),.053,.05,scarf)
-			m.oval(grip,Vector3(.051,.054,.05),skin,6,4)
-			if pose==Pose.SHARING:
-				# Vertex alpha weights the elbow-to-wrist reach on the shared shader.
-				for j in range(begin,m._verts.size()):
-					var u:=clampf((m._verts[j]-elbow).dot(grip-elbow)/(grip-elbow).length_squared(),0,1)
-					m._colors[j].a=1.0-smoothstep(.08,.74,u)
-			continue
-		m.rod(Vector3(x*.14,.77,0),Vector3(x*.207,.51,.10),.068,.049,coat)
-		m.rod(Vector3(x*.195,.555,.088),Vector3(x*.211,.517,.10),.054,.055,scarf)
-		m.oval(Vector3(.208*x,.499,.108),Vector3(.047,.054,.055),skin,6,4)
-	m.loft([[.377,.178,.133,0,0],[.54,.133,.13,0,0],[.741,.166,.114,0,0],[.78,.103,.096,0,0]],Color(coat),9)
-	m.rod(Vector3(0,.514,0),Vector3(0,.541,0),.152,.147,"623c31")
-	m.rod(Vector3(0,.748,0),Vector3(0,.831,0),.157,.115,scarf)
-	m.oval(Vector3(0,.940,.018),Vector3(.133,.148,.136),skin,8)
-	m.oval(Vector3(0,1.022,-.013),Vector3(.151,.112,.155),hair,8)
+		var hip:=Vector3(.095*x,.798,0)
+		var knee:=Vector3(.098*x,.429,.026)
+		var heel:=Vector3(.101*x,.074,0)
+		m.tube([hip,knee.lerp(hip,.57),knee,knee.lerp(heel,.36),heel],[.09,.083,.061,.067,.042],Color("2e2e44"),8)
+		m.rod(knee.lerp(heel,.38),heel,.074,.058,"38283a")
+		m.rod(knee.lerp(heel,.38),knee.lerp(heel,.43),.077,.076,"855641")
+		m.oval(heel+Vector3(0,-.003,.041),Vector3(.068,.056,.127),"452b2a",8,4)
+		m.box(Vector3(.101*x,.014,.043),Vector3(.118,.028,.224),"251d23")
+		var shoulder:=Vector3(.191*x,1.289,0)
+		var elbow:=Vector3(.243*x,1.0,.061) if carries else Vector3(.223*x,1.145,.211) if pose==Pose.SHARING else Vector3(.238*x,.997,-.028)
+		var grip:=TRAY+Vector3(.157*x,-.016,-.009) if carries else BUN+Vector3(.066*x,-.06,.006) if pose==Pose.SHARING else Vector3(.251*x,.715,.062)
+		var sleeve_start:=m._verts.size()
+		m.tube([shoulder+Vector3(0,.048,0),shoulder.lerp(elbow,.29),elbow],[.058,.078,.054],Color(coat),8)
+		var begin:=m._verts.size()
+		m.rod(elbow,elbow.lerp(grip,.849),.061,.041,coat)
+		m.rod(elbow.lerp(grip,.702),elbow.lerp(grip,.78),.05,.048,scarf)
+		m.oval(grip,Vector3(.038,.076,.045),skin,7,4)
+		m.oval(grip+Vector3(-.03*x,.004,.034),Vector3(.016,.038,.017),skin,5,3)
+		if pose==Pose.SHARING:
+			for j in range(begin,m._verts.size()):
+				var u:=clampf((m._verts[j]-elbow).dot(grip-elbow)/(grip-elbow).length_squared(),0,1)
+				m._colors[j].a=1.0-smoothstep(.08,.74,u)
+		elif not carries:
+			# A separate weight keeps the coat and satchel clear of the arm swing.
+			for j in range(sleeve_start,m._verts.size()):m._colors[j].a=.5
+	m.loft([[.688,.202,.143,0,0],[.891,.174,.131,0,0],[1.132,.182,.138,0,0],
+			[1.295,.219,.122,0,0],[1.359,.107,.083,0,-.012]],Color(coat),10)
+	m.rod(Vector3(0,.87,0),Vector3(0,.923,0),.174,.176,"623c31")
+	m.rod(Vector3(0,1.311,0),Vector3(0,1.438,0),.081,.068,skin)
+	m.rod(Vector3(0,1.331,0),Vector3(0,1.394,0),.141,.105,scarf)
+	m.loft([[1.416,.044,.063,0,.04],[1.465,.079,.095,0,.034],[1.523,.102,.113,0,.019],
+			[1.611,.099,.11,0,.008],[1.648,.061,.071,0,.002]],Color(skin),10)
+	m.oval(Vector3(0,1.577,-.047),Vector3(.109,.117,.094),hair,8,4)
 	for x:float in [-1,1]:
-		m.oval(Vector3(.048*x,.938,.141),Vector3(.014,.022,.012),"22192c",5,3)
-		m.oval(Vector3(.132*x,.925,.021),Vector3(.023,.045,.025),skin,5,3)
-	m.rod(Vector3(0,1.039,0),Vector3(0,1.103,0),.158,.144,coat)
-	m.rod(Vector3(0,1.011,0),Vector3(0,1.041,0),.159,.161,scarf)
+		m.oval(Vector3(.039*x,1.532,.124),Vector3(.016,.009,.009),"22192c",5,3)
+		m.rod(Vector3(.019*x,1.554,.128),Vector3(.064*x,1.549,.107),.006,.004,hair,5)
+		m.oval(Vector3(.099*x,1.515,.003),Vector3(.018,.037,.021),skin,5,3)
+	m.rod(Vector3(0,1.535,.12),Vector3(0,1.495,.144),.008,.017,skin,6)
+	m.rod(Vector3(-.022,1.461,.129),Vector3(.022,1.461,.129),.005,.005,"733534",5)
+	m.rod(Vector3(0,1.599,0),Vector3(0,1.681,0),.135,.112,coat,10)
+	m.rod(Vector3(0,1.581,0),Vector3(0,1.606,0),.137,.138,scarf,10)
 	if piri:
-		m.oval(Vector3(0,1.117,0),Vector3.ONE*.055,scarf,6,4)
-		m.box(Vector3(0,.65,-.147),Vector3(.222,.193,.117),"744233")
-		m.box(Vector3(0,.7,-.19),Vector3(.242,.046,.045),"e7a351")
+		m.oval(Vector3(0,1.695,0),Vector3.ONE*.043,scarf,6,4)
+		m.box(Vector3(0,1.155,-.175),Vector3(.272,.313,.131),"744233")
+		m.box(Vector3(0,1.232,-.233),Vector3(.282,.076,.045),"e7a351")
 	else:
-		m.box(Vector3(0,1.001,.123),Vector3(.282,.024,.162),"1e2936")
-		m.box(Vector3(0,1.048,.158),Vector3(.049,.048,.018),"ffd18d",Vector3(0,0,.785))
-		for j in 3:m.box(Vector3(0,.592+.053*j,.126),Vector3(.033,.026,.025),"f1bb5e")
+		m.box(Vector3(0,1.578,.119),Vector3(.232,.019,.142),"1e2936")
+		m.box(Vector3(0,1.643,.126),Vector3(.039,.039,.018),"ffd18d",Vector3(0,0,.785))
+		for j in 3:m.box(Vector3(0,1.013+.093*j,.134),Vector3(.024,.024,.023),"f1bb5e")
 	if carries:
 		m.box(TRAY,Vector3(.309,.101,.196),"da6131")
 		m.box(TRAY+Vector3.UP*.046,Vector3(.327,.021,.208),"ffd28b")
@@ -120,19 +136,28 @@ static func _traveller(pose: int) -> ArrayMesh:
 	weave.code="""
 shader_type spatial;
 render_mode cull_disabled;
-uniform vec2 stride;
+uniform vec4 left_leg;
+uniform vec4 right_leg;
 uniform vec3 reach = vec3(0.0);
-uniform bool carrying = false;
+uniform bool sharing = false;
 void vertex(){
-	VERTEX += reach * (1.0-COLOR.a);
-	float side = sign(VERTEX.x);
-	float foot = 1.0-smoothstep(0.1,0.39,VERTEX.y);
-	float sleeve = smoothstep(0.155,0.192,abs(VERTEX.x))*(1.0-smoothstep(0.49,0.8,VERTEX.y));
-	VERTEX.z += side * stride.x * (foot*0.151 - (carrying ? 0.0 : sleeve*0.098));
-	VERTEX.y += foot * 0.074 * max(0.0,side*stride.y);
+	vec4 leg = VERTEX.x < 0.0 ? left_leg : right_leg;
+	float height = VERTEX.y;
+	float foot = 1.0-smoothstep(0.135,0.759,height);
+	float knee = 1.0-smoothstep(0.0,0.289,abs(height-0.429));
+	bool arm = !sharing && abs(COLOR.a-0.5)<0.01;
+	if (sharing) {
+		VERTEX += reach * (1.0-COLOR.a);
+	}
+	if (arm) {
+		VERTEX.z -= leg.x*0.59*(1.0-smoothstep(0.7,1.31,height));
+	} else {
+		VERTEX.z += foot*leg.x + knee*leg.z;
+	}
+	VERTEX.y += mix(leg.w,leg.y,foot);
 }
 void fragment(){
-	ALBEDO=COLOR.rgb;
+	ALBEDO=OUTPUT_IS_SRGB ? COLOR.rgb : pow(COLOR.rgb,vec3(2.2));
 	ROUGHNESS=0.83;
 }
 """
@@ -145,15 +170,44 @@ static func _roll(m: Figure,p: Vector3) -> void:
 	for x: int in [-1,0,1]:
 		m.oval(p+Vector3(.032*x,.064-.006*absi(x),.006),Vector3(.008,.009,.031),"fff5be",5,3)
 
+# A step spans half a stride. During stance the sole stays fixed in world
+# space. On the stair, each successive contact uses the next brass tread.
+static func _leg(distance:float,stairs:bool,side:float,turn:float,scale_factor:float,weight:float) -> Vector4:
+	var half_step:=STEP if stairs else .691*scale_factor
+	var steps:=distance/half_step
+	var cycle:=fposmod(steps+(.5 if side<0 else 1.5),2.0)
+	var swing:=maxf(cycle-1.0,0.0)
+	var offset:=.5-cycle+2.0*smoothstep(0,1,swing)
+	var lift:=sin(swing*PI)
+	var forward:=turn*weight*half_step*offset/scale_factor
+	var up:=weight*.105*lift
+	if stairs:
+		var contact:=clampf(steps+offset,0.0,9.0)
+		up+=weight*(steps-contact)*HEIGHT/(9.0*scale_factor)
+	# A common pelvis height prevents the chest from splitting as one
+	# foot clears the floor. Duck under the station arch at the top.
+	var plant:=absf(steps-roundf(steps))
+	var drop:=-weight*(.012+.74*plant*plant*half_step*half_step)
+	if stairs:
+		drop-=weight*(.09+.173*(1.0-smoothstep(.0,1.75,steps)))
+	# Two equal segments meet at the knee. Preserve length in mid-swing.
+	var length:=Vector2(.724+drop-up,forward).length()
+	var bend:=sqrt(maxf(.0,.364*.364-.25*length*length))
+	return Vector4(forward,up,weight*maxf(.0,bend-.026),drop)
+
 func sync(s:State,t:float,route:String,reduced:bool) -> void:
 	var night:=s.minute>=1080 or s.minute<360
 	var supper:=Transit.supper(s)
 	var served:=supper==2
 	var together:=served
+	# While a customer holds a train, the crew works at the concourse
+	# instead of trying to board the moving coach at the wrong stop.
+	var held:=s.flags.has(Transit.CAB)
 	var cycle:=fposmod(t+1.75,16.0)
 	var gap:=smoothstep(0,.34,cycle)-smoothstep(3.14,3.5,cycle)
+	if held:gap=Transit.gap(s)
 	for i in 2:
-		door[i].position=Vector3(-1.81+(-1 if i==0 else 1)*(.213+.428*gap),.622,.663)
+		door[i].position=Vector3(-1.81+(-1 if i==0 else 1)*(.296+.59*gap),.67,.663)
 		var who:=riders[i]
 		var side:=1.0 if i==1 else -1.0
 		var east:=i==1 or served
@@ -170,49 +224,55 @@ func sync(s:State,t:float,route:String,reduced:bool) -> void:
 		var in_time:=fposmod(board-cycle,16.0)
 		var away:=minf(out_time,in_time)
 		var returning:=in_time<out_time
-		if reduced:away=8.0
-		who.visible=reduced or cycle<board or cycle>=leave
+		if reduced or held:away=8.0
+		who.visible=reduced or held or cycle<board or cycle>=leave
 		if not who.visible:
 			together=false
 			continue
-		who.scale=Vector3.ONE*lerpf(.86,1.15,smoothstep(.0,1.43,away))
-		var gate:=Vector3(DOOR_X+side*.163,HEIGHT,PLATFORM)
-		var foot:=Vector3(DOOR_X+side*.33,0,-3.70)
-		var bend:=Vector3(destination.x,0,-3.7)
-		var duration:=absf(foot.x-bend.x)/1.74
-		var last:=duration+1.43
+		var gate:=Vector3(DOOR_X+side*.265,HEIGHT,PLATFORM)
+		var landing:=Vector3(gate.x,0,PLATFORM+STEP*9)
+		var foot:=Vector3(gate.x,0,-3.17 if served and i==0 else -3.31)
+		var bend:=Vector3(destination.x,0,foot.z)
+		var first:=landing.distance_to(foot)
+		var across:=foot.distance_to(bend)
+		var total:=first+across+bend.distance_to(destination)
+		var distance:=maxf(.0,away-STAIRS)*PACE
 		var walking:=true
-		var heading:=Vector3.BACK
-		if away<1.43:
-			who.position=gate.lerp(foot,away/1.43)
-			who.position.y=HEIGHT*(1.0-smoothstep(.0,.94,away))
-		elif away<last:
-			who.position=foot.lerp(bend,(away-1.43)/duration)
-			heading=foot.direction_to(bend)
-		elif away<last+1.0:
-			who.position=bend.lerp(destination,away-last)
+		var stairs:=away<STAIRS
+		var gaze:=destination.direction_to(Vector3(4,0,-2) if east else (Vector3(0,0,-3) if route=="rail" else Vector3(-4,0,-2)))
+		if served:
+			gaze=Vector3.BACK.rotated(Vector3.UP,-.78 if i else 1.83)
+		elif i==1 and supper==1:
+			gaze=Vector3(1,0,1)
+		if stairs:
+			who.position=gate.lerp(landing,away/STAIRS)
+		elif distance<first:
+			who.position=landing.move_toward(foot,distance)
+		elif distance<first+across:
+			who.position=foot.move_toward(bend,distance-first)
+		elif distance<total:
+			who.position=bend.move_toward(destination,distance-first-across)
 		else:
 			walking=false
 			who.position=destination
-			heading=destination.direction_to(Vector3(4,0,-2) if east else (Vector3(0,0,-3) if route=="rail" else Vector3(-4,0,-2)))
-			if served:
-				heading=Vector3.BACK.rotated(Vector3.UP,PI*.25-side*1.04)
-			elif i==1 and supper==1:
-				heading=Vector3(1,0,1)
 		if walking:together=false
-		if walking and returning:heading=-heading
-		who.rotation.y=atan2(heading.x,heading.z)
-		var swing:=Vector2.from_angle(away*12.6) if walking else Vector2.ZERO
+		var yaw:=signf(bend.x-foot.x)*PI*.5
+		yaw*=smoothstep(first-.22,first+.22,distance)*(1.0-smoothstep(first+across-.22,first+across+.22,distance))
+		if returning:yaw+=PI
+		who.rotation.y=lerp_angle(yaw,atan2(gaze.x,gaze.z),smoothstep(total-.33,total,distance)) if walking else atan2(gaze.x,gaze.z)
+		var stride:=away/STAIRS*9.0*STEP if stairs else distance
+		var weight:=smoothstep(.0,.28,total-distance)*smoothstep(.0,.14,absf(away-STAIRS))
+		var turn:=-1.0 if returning else 1.0
 		var cloth:=who.material_override as ShaderMaterial
-		cloth.set_shader_parameter("stride",swing)
-		cloth.set_shader_parameter("carrying",(served and i==0) or (supper==1 and i==1))
-		if walking:who.position.y+=.033*absf(swing.y)
+		cloth.set_shader_parameter("left_leg",_leg(stride,stairs,-1,turn,who.scale.y,weight))
+		cloth.set_shader_parameter("right_leg",_leg(stride,stairs,1,turn,who.scale.y,weight))
 	# The sealed tin changes owner on delivery. At the next shared stop,
 	# Piri lifts one of the two buns from her mother's tray. The other stays.
 	var conductor:=Pose.SERVING if together else Pose.DELIVERED if served else Pose.CONDUCTOR
 	var piri:=Pose.SHARING if together else Pose.PACKED if supper==1 else Pose.PIRI
 	if riders[0].mesh!=_people[conductor]: riders[0].mesh=_people[conductor]
 	if riders[1].mesh!=_people[piri]: riders[1].mesh=_people[piri]
+	(riders[1].material_override as ShaderMaterial).set_shader_parameter("sharing",together)
 	if together:
 		var source:=riders[1].transform.affine_inverse()*(riders[0].transform*OFFER)
 		var u:=1.0 if reduced else smoothstep(6.59,7.62,cycle)
@@ -223,6 +283,7 @@ func pose_rider(actor:Node3D,s:State,reduced:bool) -> void:
 	var at:=Transit.pose(s,reduced)
 	if not at.is_finite():
 		if _deck:_deck.hide()
+		actor.position.y=Transit.height(s)
 		return
 	if not _deck:
 		if not _car:
@@ -240,7 +301,7 @@ func pose_rider(actor:Node3D,s:State,reduced:bool) -> void:
 		add_child(_deck)
 	_deck.show()
 	_deck.position=at
-	var trip:Dictionary=s.get_meta(Transit.RIDE)
+	var trip:Dictionary=s.flags[Transit.RIDE]
 	var delta:Vector2=trip.end-trip.start
 	_deck.rotation.y=atan2(delta.x,delta.y)
 	actor.position=at

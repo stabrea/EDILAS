@@ -29,7 +29,7 @@ func _check(ok: bool, message: String) -> void:
 
 func _run() -> void:
 	root.add_child(renderer)
-	game.begin(2,1927,1)
+	game.begin(2,1927,1,null,false) # Eight approaches around a legacy 2D footprint.
 	_check(bool(game.s.flags.get("ready", false)), "session did not initialize")
 	renderer.bind(game.world, Actors.new(), game.combat, game.craft)
 	var starts := var_to_bytes([game.s.bag, game.s.visited, game.s.xp, game.s.minute])

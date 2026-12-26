@@ -24,9 +24,12 @@ func run() -> void:
 	root.add_child(field)
 	field.bind(game.world,Actors.new(),game.combat,game.craft,game.puzzle,game.cache_collected)
 	for mode: bool in [false,true]:
-		game.begin(1,1927,1)
+		game.begin(1,1927,1,null,mode)
+		if mode:game.s.pos=Vector2(game.world.lookup("home").p)+Vector2(0,5)
 		field.use_3d = mode
 		var house := game.world.lookup(game.story.target(game.s))
+		game.s.facing=game.s.pos.direction_to(Vector2(house.p)+Vector2(0,1.58))
+		field.orbit.reset_view(true)
 		field.refresh(game.s,{},"",Vector2i.ZERO,true,true)
 		field.set_guidance(house,true)
 		var mark := field._marker_layout()
@@ -34,7 +37,10 @@ func run() -> void:
 		check(mark.get("foot") == field.interaction_point(house) and mark.get("foot") != field.project(house.p),"door anchor")
 		await process_frame
 		game.s.story.ember = true
+		game.s.pos=Vector2.ZERO
 		var well := game.world.lookup(game.story.target(game.s))
+		game.s.facing=game.s.pos.direction_to(Vector2(well.p))
+		field.orbit.reset_view(true)
 		field.set_guidance(well,true,2.0)
 		field.refresh(game.s,game.world.lookup("marcus"),"",Vector2i.ZERO,true,false)
 		mark = field._marker_layout()
@@ -43,6 +49,8 @@ func run() -> void:
 		check(field.get_viewport_rect().encloses(mark.rect),"label fits at large text")
 		await process_frame
 		game.s.pos = Vector2(well.p)+Vector2.DOWN
+		game.s.facing=Vector2.UP
+		field.orbit.reset_view(true)
 		field.refresh(game.s,well,"",Vector2i.ZERO,true,true)
 		mark = field._marker_layout()
 		check(mark.get("combined",false) and mark.selected == mark.foot,"one marker on arrival")
@@ -72,6 +80,11 @@ func run() -> void:
 	var alternate := field._waypoint.layout({"id":"well"},at,120,at,hero,bounds,1.5,busy)
 	check(not alternate.rect.intersects(initial.rect),"title clears the touch button")
 	check(alternate.foot==at and alternate.combined,"new label keeps the physical well anchor")
+	for x:float in [545.0,735.0]:
+		var p:=Vector2(x,292.0)
+		var fire:=field._waypoint.layout({"id":"hearth"},p,77,p,hero,bounds,1.5)
+		check(fire.side and not fire.rect.intersects(Rect2(p-Vector2(70,96),Vector2(140,100))),"hearth stays visible")
+		check(not fire.rect.intersects(Rect2(hero-Vector2(44,109),Vector2(88,127))),"face remains readable")
 	field.queue_free()
 	await process_frame
 	print("Well beacon ", checks," checks, ",failures," failures")

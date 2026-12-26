@@ -18,15 +18,21 @@ func _init() -> void:
 func sync(elapsed: float, reduced: bool) -> void:
 	_canopy.set_shader_parameter(&"breeze", Vector2.ZERO if reduced else Vector2(elapsed,1.0))
 
-func make(kind: String, seed_value: int, region: int) -> Node3D:
-	var pivot := Node3D.new()
-	pivot.name = "Woodland" + kind.capitalize()
-	if not KINDS.has(kind):
-		return pivot
+# Prime at most one new form per call. Use the same finite form palette
+# and mesh builder as a visible tree, without instantiating a scene node.
+func warm(kind: String, seed_value: int, region: int) -> bool:
 	var biome := clampi(region,0,6)
-	var stamp := hash(Vector2i(seed_value,biome)) & 0x7fffffff
-	var form := stamp % (7 if kind in ["tree","stump"] else 3)
+	var form := _form(kind,seed_value,biome)
 	var key := Vector3i(KINDS.find(kind),biome,form)
+	if _meshes.has(key):return false
+	_prepare(kind,biome,form,key)
+	return true
+
+static func _form(kind: String, seed_value: int, biome: int) -> int:
+	var stamp := hash(Vector2i(seed_value,biome)) & 0x7fffffff
+	return stamp % (7 if kind in ["tree","stump"] else 3)
+
+func _prepare(kind: String, biome: int, form: int, key: Vector3i) -> void:
 	if not _meshes.has(key):
 		if not _woodland:
 			_woodland = StandardMaterial3D.new()
@@ -38,6 +44,23 @@ func make(kind: String, seed_value: int, region: int) -> Node3D:
 		var mesh := Builder.new().build(kind,biome,form)
 		mesh.surface_set_material(0,_woodland)
 		_meshes[key] = mesh
+	if kind=="tree":
+		var small := Vector3i(KINDS.find("roots"),biome,form)
+		if not _meshes.has(small):
+			var base := Builder.new().build("roots",biome,form)
+			base.surface_set_material(0,_woodland)
+			_meshes[small] = base
+
+func make(kind: String, seed_value: int, region: int) -> Node3D:
+	var pivot := Node3D.new()
+	pivot.name = "Woodland" + kind.capitalize()
+	if not KINDS.has(kind):
+		return pivot
+	var biome := clampi(region,0,6)
+	var stamp := hash(Vector2i(seed_value,biome)) & 0x7fffffff
+	var form := _form(kind,seed_value,biome)
+	var key := Vector3i(KINDS.find(kind),biome,form)
+	_prepare(kind,biome,form,key)
 	var form_mesh := MeshInstance3D.new()
 	form_mesh.name = "Growth"
 	form_mesh.mesh = _meshes[key]
@@ -46,10 +69,6 @@ func make(kind: String, seed_value: int, region: int) -> Node3D:
 		form_mesh.extra_cull_margin = 0.06
 	if kind=="tree":
 		var small := Vector3i(KINDS.find("roots"),biome,form)
-		if not _meshes.has(small):
-			var base := Builder.new().build("roots",biome,form)
-			base.surface_set_material(0,_woodland)
-			_meshes[small] = base
 		form_mesh.set_meta(&"roots",_meshes[small])
 		form_mesh.set_meta(&"crown",_meshes[key])
 	form_mesh.rotation.y = TAU * float((stamp >> 4) & 511) / 512.0

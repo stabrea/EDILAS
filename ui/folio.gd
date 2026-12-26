@@ -1,5 +1,7 @@
 extends Control
 ## One focus scope per open page. Visible rows are real buttons in one scroll view.
+const HearthDialogue=preload("res://ui/hearth_dialogue.gd")
+const HearthPause=preload("res://ui/hearth_pause.gd")
 const Vignette = preload("res://story/vignette.gd")
 const Touch = preload("res://ui/touch.gd")
 const CategoryBar = preload("res://ui/category_bar.gd")
@@ -90,6 +92,8 @@ static func button(label: String, pixels: int, minimal: bool = false) -> Button:
 	return b
 
 func _hint(reading: bool) -> String:
+	if touch_mode and _station():return ""
+	if _last=="root:pause" and is_instance_valid(book) and book.has_method("place_hearth"):return ""
 	if _last in SETTINGS_ROUTES or _last in TITLE_SHEETS or (_last=="craft:bag" and _source_data.has("pack")):
 		return ""
 	if touch_mode:
@@ -124,8 +128,17 @@ func setup(art: RefCounted, faces: RefCounted) -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	hide()
 
+func _station()->bool:
+	return _last in ["root:rest","water:well","water:wash","puzzle:shrine"] and (_source_data.get("beside_world",false) or _source_data.get("bank_view",false))
+
 func _resize() -> void:
 	if not is_instance_valid(book):
+		return
+	if book.has_method("place_hearth"):
+		book.place_hearth()
+		return
+	if book is HearthDialogue:
+		book.place(_settings_bounds())
 		return
 	if book is SettingsPanel or book is PackPanel:
 		book.place(_settings_bounds())
@@ -233,6 +246,13 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	font_scale = _effective_scale(factor,_compact_pixel_ratio)
 	_clear()
 	show()
+	if touch_mode and route=="root:pause":
+		_focus_id = chosen
+		HearthPause.build(self,data)
+		return
+	if touch_mode and HearthDialogue.accepts(route,data):
+		HearthDialogue.build(self,data)
+		return
 	var sheet := route in TITLE_SHEETS
 	var shade := ColorRect.new()
 	shade.color = Color("#020c1218") if sheet or route == "eco:fish" or data.get("bank_view",false) or data.get("beside_world",false) or (data.get("settings",false) and not data.get("in_game",false)) else Color("#020c128c")
@@ -244,7 +264,23 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	if route in SETTINGS_ROUTES and data.get("settings",false):
 		_open_settings(data,receipt,chosen,old_scroll,same)
 		return
+	if touch_mode and _station():
+		var veil:=TextureRect.new()
+		veil.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+		veil.mouse_filter=MOUSE_FILTER_IGNORE
+		var mist:=GradientTexture2D.new()
+		mist.gradient=Gradient.new()
+		mist.gradient.colors=PackedColorArray([Color("04151b00"),Color("071921f5"),Color("06131afc")])
+		mist.gradient.offsets=PackedFloat32Array([0.,.35,1.])
+		var landscape:=size.x>=size.y
+		mist.fill_to=Vector2.RIGHT if landscape else Vector2.DOWN
+		veil.texture=mist
+		add_child(veil)
+		veil.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+		veil.anchor_left=.32 if landscape else 0.
+		veil.anchor_top=0. if landscape else .18
 	book = framed(self,SettingsPanel.INK if sheet or route=="eco:fish" else Color("#0c2029ed"))
+	if touch_mode and _station():book.add_theme_stylebox_override("panel",StyleBoxEmpty.new())
 	_resize()
 	var margin := MarginContainer.new()
 	for edge: String in ["left","right","top","bottom"]:
@@ -259,7 +295,7 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	var symbol: Texture2D = _art.get_icon({"craft":"craft","combat":"gear","social":"town","mark":"mark","story":"journal","root":"mark","eco":"map"}.get(route.get_slice(":",0),"quest"))
 	if route=="eco:fish":
 		symbol = _art.get_icon("fish")
-	if symbol and not sheet:
+	if symbol and not sheet and not (touch_mode and _station()):
 		header.add_child(_texture(symbol,44))
 	var title_pts := maxi(roundi(29*minf(1.35,font_scale)),roundi(11.0*_compact_pixel_ratio))
 	var title := ink(str(data.get("title","")),title_pts,GOLD,true)
@@ -278,7 +314,19 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 	header.add_child(title)
 	var back_pts := maxi(roundi(16*minf(font_scale,1.6)),roundi(11.0*_compact_pixel_ratio))
 	var back := button("  Back   ×  ",back_pts,true)
-	if sheet or route=="eco:fish":
+	if touch_mode and _station():
+		back.text=""
+		back.accessibility_name="Back"
+		back.icon=preload("res://ui/hearth_ink.gd").icon("close")
+		back.icon_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		back.expand_icon=true
+		back.add_theme_constant_override("icon_max_width",34)
+		back.custom_minimum_size=Vector2.ONE*82.
+		var ring:=box(Color("#10242bde"),Color("#ffda8972"),1,8)
+		ring.set_corner_radius_all(41)
+		back.add_theme_stylebox_override("normal",ring)
+		back.add_theme_color_override("icon_normal_color",GOLD)
+	elif sheet or route=="eco:fish":
 		back.text = "Back"
 		back.add_theme_stylebox_override("normal",StyleBoxEmpty.new())
 		back.add_theme_color_override("font_color",GOLD)
@@ -391,7 +439,7 @@ func open_panel(route: String, data: Dictionary, factor: float, receipt: String 
 			current = b
 	if current == null and rows.size() > 0:
 		current = rows[0]
-	if not sheet:
+	if not sheet and not (touch_mode and _station()):
 		_line(column,Color("#485249"))
 	footer = _wrap("",15,SAGE)
 	footer.max_lines_visible = 3
@@ -584,12 +632,20 @@ func _row(entry: Dictionary, index: int, portrait: Texture2D = null) -> Button:
 	line.mouse_filter = MOUSE_FILTER_IGNORE
 	line.add_theme_constant_override("separation",12)
 	padding.add_child(line)
-	if index < 9 and (not sheet or (_last=="eco:fish" and not touch_mode and not gamepad_mode)):
+	if index < 9 and not touch_mode and (not sheet or (_last=="eco:fish" and not touch_mode and not gamepad_mode)):
 		var hint := ink("%02d" % (index+1),15,GOLD)
 		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		line.add_child(hint)
 	var asset: Texture2D = _art.get_icon(str(entry.get("icon","")))
-	if portrait:
+	if touch_mode and _station():
+		var edge:=Color("#f9d391b0") if not index else Color("#e0c47f40")
+		b.add_theme_stylebox_override("normal",box(Color("#204446de") if not index else Color("#0e232bd9"),edge,1,9))
+		b.custom_minimum_size.y=maxf(96.,48.*_compact_pixel_ratio)
+		var glyph:=_texture(preload("res://ui/hearth_ink.gd").icon("arrow" if not index else "right"),32)
+		glyph.texture_filter=TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		glyph.modulate=GOLD
+		line.add_child(glyph)
+	elif portrait:
 		var bust := _texture(portrait,roundi(82*minf(font_scale,1.65)))
 		bust.texture_filter = TEXTURE_FILTER_LINEAR
 		bust.name = "Pilgrim"
@@ -663,7 +719,7 @@ func _choose(id: String) -> void:
 func message(value: String) -> void:
 	if is_instance_valid(footer):
 		footer.text = value if value else _default_hint
-		if book is SettingsPanel or book is PackPanel or _last in TITLE_SHEETS or (_last=="eco:fish" and touch_mode):
+		if book is SettingsPanel or book is PackPanel or book.has_method("place_hearth") or _last in TITLE_SHEETS or (_last=="eco:fish" and touch_mode):
 			footer.visible = not value.is_empty()
 
 func close() -> void:
@@ -676,6 +732,7 @@ func _active_scroll() -> ScrollContainer:
 	return scroll
 
 func shortcut(event: InputEvent) -> bool:
+	if book is HearthDialogue and book.handle(event):return true
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("ui_right"):
 		var current := get_viewport().gui_get_focus_owner() as Button
 		if current and current.has_meta("option_count"):
@@ -716,7 +773,10 @@ func shortcut(event: InputEvent) -> bool:
 		if n>=0 and n<9 and _last in ["root:new","root:load","root:branch"]:
 			# Hidden, occupied or empty slots must never shift a number shortcut.
 			var wanted := ("load:" if _last=="root:load" else "slot:") + str(n+1)
-			n = rows.find_custom(func(row: Button) -> bool: return row.get_meta("id","")==wanted)
+			var review := "recover:open:" + str(n+1) if _last=="root:load" else ""
+			n = rows.find_custom(func(row: Button) -> bool:
+				var action: String = row.get_meta("id","")
+				return action == wanted or (review != "" and action == review))
 			if n<0:
 				return true
 		if n >= 0 and n < mini(9,rows.size()) and not book is SettingsPanel:

@@ -17,6 +17,7 @@ const LINKS := {
 	"records":"go:root:load", "transfer":"go:root:transfer", "start":"go:root:new", "options":"go:root:settings", "credits":"go:root:credits"
 }
 var archive: Archive
+var recovery := preload("res://sync/checkpoint_recovery.gd").new()
 var controls: Controls
 var slot := 1
 var world_seed := 0
@@ -127,6 +128,8 @@ func _saved_record(n: int) -> Dictionary:
 	var row := _preview.row("load:%d" % n,"Record %02d" % n,"","book")
 	var saved := archive.read_slot(n)
 	if not saved:
+		if archive.conflict:
+			return _preview.row("recover:open:%d"%n,"Record %02d · Compare copies"%n,"Choose a path to keep in a new record.","book")
 		row.detail = archive.error
 		return row
 	var chapter := "Ch. %d" % saved.chapter if not saved.ending else saved.ending.capitalize()
@@ -142,7 +145,10 @@ func make(s: State, page: String) -> Dictionary:
 	var body := ""
 	var r := _preview
 	match page:
+		"recover","recover_slot","recover_confirm":
+			return recovery.panel(archive,page)
 		"new","load","branch":
+			if page=="load":recovery.clear()
 			title = "Records" if page == "load" else "A new pilgrimage"
 			branch = page == "branch"
 			if branch:
@@ -168,7 +174,7 @@ func make(s: State, page: String) -> Dictionary:
 				rows.append(r.row("back","Return"))
 		"transfer":
 			title = "Transfer records"
-			body = "Manual files only. Imports stay separate. Compare copies by their journey number."
+			body = "Send your .edilas file to the other device. Compare before importing. Saved copies stay separate."
 			var copies := {}
 			if OS.has_feature("mobile") and not OS.has_feature("android") and not OS.has_feature("web"):
 				body += "\n\nFile transfer is unavailable on this platform."
@@ -177,7 +183,7 @@ func make(s: State, page: String) -> Dictionary:
 					rows.append(r.row("single_file","Import a save file","Compare a .edilas file from your phone or computer.","book"))
 					rows.append(r.row("import_record","Import an exported folder","Use a folder containing pilgrimage.edilas.","book"))
 				else:
-					rows.append(r.row("import_record","Import a record","Choose a record file.","book"))
+					rows.append(r.row("import_record","Import a record","Compare an .edilas file with your progress.","book"))
 				for n: int in range(1,Archive.SLOT_COUNT+1):
 					if archive.occupied(n):
 						var saved := archive.read_slot(n)
@@ -262,7 +268,7 @@ func make(s: State, page: String) -> Dictionary:
 			return _control_page(s,page=="keys_keyboard")
 		"rest":
 			title = "Time by the fire"
-			body = "Sleep until seven. Recover health and stamina, clear exposure and let your plots grow overnight. Sleeping saves your record."
+			body = preload("res://journey/haven_day.gd").rest_summary(s)
 			rows = [r.row("do:sleep","Sleep until dawn","","rest"),r.row("back","Stay up")]
 		"city":
 			title = "The town square"

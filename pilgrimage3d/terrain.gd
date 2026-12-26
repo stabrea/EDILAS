@@ -26,6 +26,9 @@ const SOUTH := Vector3.BACK
 enum Kind { MATTE, GRASS, LANE, STONE, PINE, RUG, WATER, RIFT, LIGHT, MASONRY }
 
 static var _materials: Dictionary = {}
+static var _cut_materials: Dictionary = {}
+# Only these two 8 m terrain chunks cross the length of the Old Mines ramp.
+const ADIT_TILES:=[Vector2i(1,-1),Vector2i(1,-2)]
 static var _grain: ImageTexture
 
 var _verts := PackedVector3Array()
@@ -34,9 +37,11 @@ var _faces := PackedInt32Array()
 var _colors := PackedColorArray()
 var _type := PackedVector2Array()
 var _rng := RandomNumberGenerator.new()
+var rows_ready := 0
 var _season := 0
 var _room := false
-var _adit := Vector2i.MAX
+var _thresholds: Array[Rect2i] = []
+var _foundation:=Rect2i()
 var _windows := PackedVector3Array()
 var _below := false
 var _keeper := ""
@@ -45,7 +50,7 @@ var _in := SOUTH
 
 static func build(world: RefCounted, s: State, rect: Rect2i) -> Node3D:
 	var builder := new()
-	return builder._chunk(world,s,rect)
+	return builder.finish(world,s,rect)
 
 static func climate(s: State) -> int:
 	if s.mode!="field": return Climate.DRY
@@ -63,6 +68,26 @@ static func apply_climate(chunks: Dictionary, s: State) -> void:
 	for tile: MeshInstance3D in chunks.values():
 		if tile.mesh:
 			tile.set_surface_override_material(0,paint)
+
+# Terrain remains a continuous physical surface for all overworld walking.
+# Only the two batches covering the shaft receive the aperture material.
+# Weather changes can replace their material in-place at any time.
+static func expose_mine(chunks:Dictionary,opened:bool)->void:
+	for key:Vector2i in ADIT_TILES:
+		var tile:=chunks.get(key) as MeshInstance3D
+		if not tile or not tile.mesh:continue
+		var material:=tile.get_active_material(0) as ShaderMaterial
+		if not material:continue
+		if material.has_meta("ground_paint"):
+			if not opened:tile.set_surface_override_material(0,material.get_meta("ground_paint"))
+			continue
+		if not opened:continue
+		if not _cut_materials.has(material):
+			var cut:=material.duplicate() as ShaderMaterial
+			cut.set_shader_parameter("open_mine",true)
+			cut.set_meta("ground_paint",material)
+			_cut_materials[material]=cut
+		tile.set_surface_override_material(0,_cut_materials[material])
 
 static func _material(still: bool, sky: int = Climate.DRY) -> ShaderMaterial:
 	var key := 2*sky+int(still)
@@ -102,21 +127,38 @@ static func _material(still: bool, sky: int = Climate.DRY) -> ShaderMaterial:
 	_materials[key] = paint
 	return paint
 
-func _chunk(world: RefCounted, s: State, rect: Rect2i) -> Node3D:
+# A single builder owns one rectangle. A moving camera can budget rows on
+# earlier frames. The same row order and per-cell RNG are used for teleports.
+func prepare_rows(world: RefCounted, s: State, rect: Rect2i, count: int) -> void:
+	if rows_ready >= rect.size.y or count <= 0: return
 	_season = int((s.day-1)/7.0)%4
 	_room = s.mode == "room"
-	if s.mode=="field" and world.has_method("lookup"):
-		_adit = world.lookup("dungeon0").get("p",Vector2i.MAX)
+	if rows_ready==0 and s.mode=="field" and "anchors" in world:
+		# Check the whole footprint even if the portal lives in the next
+		# chunk. Only loose decoration yields to steps, footings and rails.
+		for a:Dictionary in world.anchors:
+			if a.id=="home" and a.get("full_size",false):
+				_foundation=preload("res://world/southbank.gd").footprint(a.p)
+			if not a.has("approach"): continue
+			var footprint := Rect2i(a.p,Vector2i.ONE).grow(2 if a.id=="dungeon0" else 1)
+			if rect.intersects(footprint): _thresholds.append(footprint)
 	_below = s.mode == "dungeon"
 	_keeper = s.flags.get("law","")
-	for y: int in range(rect.position.y,rect.end.y):
+	var stop := mini(rows_ready+count,rect.size.y)
+	for y: int in range(rect.position.y+rows_ready,rect.position.y+stop):
 		for x: int in range(rect.position.x,rect.end.x):
 			var p := Vector2i(x,y)
+			# The inclined mine floor is one continuous mesh.
+			if _below and s.place=="dungeon0" and s.floor_no==1 and y>=12 and absi(x+11)<=1:continue
 			var tile: Dictionary = world.tile(p)
 			if tile.ground == "wall":
 				continue
 			_rng.seed = (s.seed_value ^ x*338357 ^ y*3817237) & 0x7fffffff
 			_cell(p,tile,world,s)
+	rows_ready = stop
+
+func finish(world: RefCounted, s: State, rect: Rect2i) -> MeshInstance3D:
+	prepare_rows(world,s,rect,rect.size.y)
 	var out := MeshInstance3D.new()
 	if _verts.is_empty():
 		return out
@@ -137,6 +179,10 @@ func _chunk(world: RefCounted, s: State, rect: Rect2i) -> Node3D:
 
 func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 	var center := Vector3(p.x,0,p.y)
+	if _foundation.has_point(p):
+		# Keep grass, wet cobbles and autumn leaves off the timber floor.
+		_flat(center-UP*.055,TIMBER,Kind.MATTE,0)
+		return
 	var biome: int = tile.region
 	var ground: String = tile.ground
 	var mask := 0
@@ -154,7 +200,20 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 			if ground == "water":
 				depths[side] = float(next.get("depth",0))
 		if next.ground == "wall":
-			_wall(center+outward*0.54,side,biome,s.place)
+			var first:=_type.size()
+			if _room and side==2 and p.y==5 and abs(p.x)<=1 and s.flags.get("southbank",false) and s.place in ["home","tavern","shop"]:
+				# Clear 1.58 m between jambs, in the same place as the street shell.
+				if p.x!=0:
+					_wide=EAST
+					_in=SOUTH
+					_box(center+outward*.54+Vector3(signi(p.x)*.15,1.4,0),.7,2.84,.18,Color("ab896a"))
+			else:
+				_wall(center+outward*0.54,side,biome,s.place)
+			if _room:
+				# Mark the complete wall, including posts and trim, so a
+				# camera outside this particular face sees cleanly inside.
+				for k in range(first,_type.size()):
+					_type[k].y=-float(side+1)
 		elif wet and not next.ground in ["water","hazard"]:
 			_bank(center+outward*0.5,-outward,ground=="water")
 		# Indoors the navigation lane under the runner is still the same
@@ -165,6 +224,13 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 	_in = SOUTH
 	if _room:
 		_plank(center,p,s.place,mask)
+		# A one-sided ceiling and underside joists stay in this same batch.
+		# Above the roof plane a camera looks straight into the room.
+		_face(center+UP*2.78,SOUTH*.505,EAST*.505,-UP,Color("775039"),Kind.PINE,-8)
+		if posmod(p.x,3)==0:
+			_face(center+UP*2.61,SOUTH*.501,EAST*.083,-UP,TIMBER,Kind.PINE,-8)
+			for d: float in [-1.,1.]:
+				_face(center+UP*2.695+EAST*.082*d,SOUTH*.501*d,UP*.085,EAST*d,OAK,Kind.PINE,-8)
 	elif ground == "water":
 		var base := Color("114154")
 		_flat(center-UP*0.065,base,Kind.WATER,mask)
@@ -209,12 +275,13 @@ func _cell(p: Vector2i,tile: Dictionary,world: RefCounted,s: State) -> void:
 		if _keeper=="haven" and ground=="road":
 			tone = tone.lerp(Color("66eacf"),0.4)
 		_flat(center,tone,Kind.LANE if ground=="road" else Kind.GRASS,mask|waterside)
-		var cleared := _adit!=Vector2i.MAX and absi(p.x-_adit.x)<=2 and absi(p.y-_adit.y)<=2
+		for footprint:Rect2i in _thresholds:
+			if footprint.has_point(p): return
 		if tile.get("ivy",false):
 			_ivy(center)
-		elif ground=="grass" and not tile.solid and not cleared:
+		elif ground=="grass" and not tile.solid:
 			_blades(center,tone)
-		if biome==0 and _season==2 and not cleared and (ground=="grass" or mask!=0):
+		if biome==0 and _season==2 and (ground=="grass" or mask!=0):
 			_litter(center)
 		elif ground=="road" and _rng.randf()<0.14:
 			_gravel(center,Color("96765b"))
@@ -296,12 +363,10 @@ func _wall(at: Vector3,side: int,biome: int,place: String) -> void:
 	var post := int(at.dot(_wide))
 	var front := side==1 or side==2
 	if _room:
-		var tall := 0.26 if front else 2.42
+		var tall := 2.81
 		_box(at+UP*(tall*0.5-0.12),1.0,tall+0.24,0.19,Color("ab896a"))
 		_box(at+UP*tall,1.0,0.13,0.25,TIMBER)
 		_box(at+UP*0.105,1.0,0.21,0.24,OAK)
-		if front:
-			return
 		_box(at+UP*0.65,1.0,0.072,0.24,OAK)
 		_box(at+UP*2.19,1.0,0.085,0.22,OAK)
 		if posmod(post,3)==0:

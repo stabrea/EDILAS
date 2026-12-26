@@ -44,6 +44,7 @@ const TABLES := {
 
 var error: String = ""
 var warning: String = ""
+var conflict := false
 var _directory: String = ""
 var _strict: bool
 var _types: Dictionary[String, int] = {}
@@ -65,6 +66,7 @@ func _init(folder: String = "slots", require_session: bool = false) -> void:
 			_types[String(prop.name)] = prop.type
 
 func _begin(slot: int) -> bool:
+	conflict = false
 	error = ""
 	warning = ""
 	if _directory.is_empty():
@@ -162,7 +164,33 @@ func read_slot(slot: int) -> State:
 		error = "Empty slot."
 	return pick.get("state")
 
-func write(s: State) -> bool:
+# Ordinary reads, exports and writes continue to reject a tied pair. Only an
+# explicit, strict review asks for both independently validated snapshots.
+func conflicting_records(slot: int) -> Array[Dictionary]:
+	var pair: Array[Dictionary] = []
+	if _begin(slot) and _strict:
+		_current(slot,true,pair)
+	return pair
+
+# A stranded staging file might be the last copy of a different journey.
+# Unlike occupied(), an empty destination for recovery must exclude these too.
+func recovery_empty(slot: int, own_stage: String = "") -> bool:
+	if not _strict or slot<1 or slot>SLOT_COUNT or _directory.is_empty():
+		return false
+	var root := DirAccess.open("user://")
+	var folder := DirAccess.open(_directory)
+	if not root or root.is_link(_directory.get_file()) or not folder:
+		return false
+	for i in 2:
+		var path := _path(slot,i)
+		for file: String in [path,path+".writing"]:
+			if folder.is_link(file.get_file()) or DirAccess.dir_exists_absolute(file):
+				return false
+			if file!=own_stage and FileAccess.file_exists(file):
+				return false
+	return true
+
+func write(s: State, empty_only: bool = false) -> bool:
 	if s == null:
 		error = "No active pilgrimage."
 		warning = ""
@@ -223,6 +251,9 @@ func write(s: State) -> bool:
 		return false
 	# A staging file is never a load candidate. The latest good copy stays intact.
 	var stage := target + ".writing"
+	if empty_only and not recovery_empty(s.slot):
+		error = "This record is no longer empty. Choose another."
+		return false
 	var out := FileAccess.open(stage, FileAccess.WRITE)
 	if out == null:
 		error = "Cannot open the staging file. Check available storage."
@@ -233,6 +264,9 @@ func write(s: State) -> bool:
 	out.close()
 	if not ok or not _verify(stage, bytes, s.slot):
 		error = "Could not verify the staged save. Previous save retained."
+		return false
+	if empty_only and not recovery_empty(s.slot,stage):
+		error = "Destination changed. Both originals are safe."
 		return false
 	if DirAccess.rename_absolute(stage, target) != OK:
 		error = "Cannot commit the file. Previous save retained."
@@ -329,7 +363,7 @@ func _hydrate(buf: PackedByteArray, slot: int) -> State:
 	candidate.set_meta(RECEIPT, [_directory, buf.slice(-DIGEST)])
 	return candidate
 
-func _current(slot: int, loading: bool = true) -> Dictionary:
+func _current(slot: int, loading: bool = true, pair: Array[Dictionary] = []) -> Dictionary:
 	var records: Array[Dictionary] = []
 	var broken := false
 	for copy: int in 2:
@@ -348,16 +382,34 @@ func _current(slot: int, loading: bool = true) -> Dictionary:
 		records.append({"serial":buf.decode_u64(12), "copy":copy, "digest":buf.slice(-DIGEST), "buf":buf})
 	if records.size() == 2 and records[0].serial < records[1].serial:
 		records.reverse()
+	# Restoring files from separate devices can produce two equally recent
+	# outcomes. Protect both instead of letting filename order pick a winner.
+	if records.size()==2 and records[0].serial==records[1].serial and records[0].digest!=records[1].digest:
+		var intact: Array[Dictionary] = []
+		for record: Dictionary in records:
+			var candidate := _hydrate(record.buf, slot)
+			if candidate:
+				record.state = candidate
+				intact.append(record)
+		if intact.size()==2:
+			conflict = true
+			if _strict:
+				for record: Dictionary in intact:
+					pair.append({"state":record.state,"digest":record.digest})
+			error = "Save conflict. Both copies have the same generation. Slot protected."
+			return {}
+		records = intact
+		broken = true
 	for record: Dictionary in records:
 		# A write checks both on-disk digests. It can reuse a prior validation
 		# of these exact bytes. A load always builds a new candidate.
-		if loading or _verified.get(slot) != record.digest:
+		if not record.has("state") and (loading or _verified.get(slot) != record.digest):
 			var candidate := _hydrate(record.buf, slot)
 			if candidate == null:
 				broken = true
 				continue
 			record.state = candidate
-			_verified[slot] = record.digest
+		_verified[slot] = record.digest
 		if broken:
 			warning = "One copy is damaged. Recovered the last verified save."
 		record.erase("buf")
@@ -381,11 +433,17 @@ func _valid(data: Dictionary, slot: int) -> bool:
 	var generation: Variant = data.flags.get("world_generation",1)
 	if generation is not int or generation not in [1,2,3,4,5]:
 		return false
+	if not preload("res://community/forge_trade.gd").valid(data.flags):
+		return false
+	if not preload("res://craft/perishables.gd").valid(data):
+		return false
 	if not preload("res://community/science.gd").valid(data.flags):
 		return false
 	if not preload("res://community/relay_board.gd").valid(data.flags) or not preload("res://journey/contact.gd").valid(data.flags):
 		return false
 	if not preload("res://story/covenant.gd").valid(data.flags):
+		return false
+	if not preload("res://world/transit.gd").valid(data):
 		return false
 	if not Crossings.RainRoute.valid(data.flags) or not Crossings.MoonWalk.valid(data.flags):return false
 	if data.place=="moon_walk" and data.flags.get("sky_destination",0)!=1:return false

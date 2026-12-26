@@ -37,6 +37,47 @@ func _snap(id: String) -> void:
 		await RenderingServer.frame_post_draw
 	_expect(root.get_texture().get_image().save_png("res://evidence/arena-"+id+".png")==OK,"capture "+id)
 
+func _visible(room: Stage, point: Vector3, label: String) -> void:
+	var at := room.camera.unproject_position(point)/Vector2(room.size)
+	_expect(not room.camera.is_position_behind(point) and Rect2(0.035,0.16,0.93,0.67).has_point(at),
+		room.encounter+" "+label+" "+str(at))
+
+func _framing(room: Stage) -> void:
+	var a := _s.arena
+	_visible(room,room.hero.position,"boots")
+	_visible(room,room.hero.position+Vector3.UP*2.12,"hero")
+	_visible(room,room.foe.position,"foe")
+	_visible(room,room.foe.position+Vector3.UP*(float(Patterns.FOES[a.id][4])/Stage.UNIT+0.45),"marker")
+	_visible(room,Vector3(a.x/Stage.UNIT,0.074,1.15),"ground stripe")
+	if a.pocket>0 and a.state in ["tell","strike"]:
+		_visible(room,Vector3(a.pocket/Stage.UNIT,0.074,0),"safe pocket")
+
+func _crossing() -> void:
+	_s.place = "marcus"
+	_arena.enter(_s,"marcus")
+	var a := _s.arena
+	for viewport: Vector2 in [Vector2(960,720),Vector2(2400,1080)]:
+		var previous := Vector3.ZERO
+		for i in 100:
+			a.time += 1.0/60.0
+			a.x = lerpf(304,492,smoothstep(0.0,35.0,i))
+			a.bx = 398.0
+			a.y = Patterns.GROUND-116.0*sin(PI*clampf((i-42.0)/44.0,0,1))
+			a.grounded = is_equal_approx(a.y,Patterns.GROUND)
+			_arena.present_3d(_canvas,_s,viewport,false)
+			var room := _arena._volume as Stage
+			_framing(room)
+			var back := room.camera.basis.z
+			_expect(room.camera.basis.x.x>0.5,"lateral controls keep their direction")
+			if i>0:
+				_expect(previous.angle_to(back)<0.04,"continuous turn across opponent")
+			if i in [0,99]:
+				_expect(back.x*signf(a.x-a.bx)>0.5 and back.y<0.4,"low view from the player's side")
+				var hero := room.camera.unproject_position(room.hero.position)
+				var foe := room.camera.unproject_position(room.foe.position)
+				_expect((hero.x-foe.x)*signf(a.x-a.bx)>room.size.x*0.12,"fighters separate in perspective")
+			previous = back
+
 func _spar() -> void:
 	_s.place = "marcus"
 	_arena.enter(_s,"marcus")
@@ -93,6 +134,7 @@ func _run() -> void:
 		var room := _arena._volume as Stage
 		_expect(room and room.encounter==id,"correct encounter "+id)
 		_expect(room.hero and room.foe and room.camera.is_current(),"actor rig and camera "+id)
+		_expect(room.camera.projection==Camera3D.PROJECTION_PERSPECTIVE,"perspective "+id)
 		for step in Patterns.SCORES[id].size():
 			a.phase = step+1
 			for move: String in Patterns.SCORES[id][step]:
@@ -105,6 +147,7 @@ func _run() -> void:
 					a.time += 0.04
 					var before := a.duplicate(true)
 					_present(step==1)
+					_framing(room)
 					_expect(before==a, "presentation has no gameplay mutation "+id+" "+move)
 					if mode=="tell" and step==0 and move==Patterns.SCORES[id][step][0] and id in ["marcus","slime","harvest","source","kraken"]:
 						await _snap(id)
@@ -130,6 +173,7 @@ func _run() -> void:
 			if id=="marcus" and action=="attack":
 				await _snap("contact")
 		await process_frame
+	_crossing()
 	await _spar()
 	_active = false
 	_canvas.hide()

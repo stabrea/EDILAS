@@ -53,6 +53,7 @@ var mod_fn: Callable
 var block_fn: Callable
 var tile_fn: Callable
 var near_fn: Callable
+var locate_fn: Callable
 
 func row(id: String, label: String, detail: String = "", icon: String = "") -> Dictionary:
 	return {"id": id, "label": label, "detail": detail, "icon": icon}

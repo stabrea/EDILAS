@@ -303,10 +303,11 @@ func sync(s: State,reduced: bool) -> void:
 	var event := Bath.effect(s)
 	var kind: String = event.get("name","")
 	var t: float = event.get("phase",1.0)
-	var tank: float = d.tank
+	var tank:=float(Bath.volume(d))/Bath.Water.CAPACITY
+	var delta:=float(event.get("transfer",0))/Bath.Water.CAPACITY
 	if not reduced:
-		if kind in ["rain","bucket"]: tank -= 1.0-smoothstep(0.01,.52,t)
-		if kind=="shower": tank += 1.0-smoothstep(.04,.86,t)
+		if kind in ["rain","bucket"]: tank -= delta*(1.0-smoothstep(0.01,.52,t))
+		if kind=="shower": tank += delta*(1.0-smoothstep(.04,.86,t))
 	_float.visible=tank>.001
 	_float.position.y=.085+.52*tank
 	_column.visible = _float.visible

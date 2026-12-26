@@ -68,6 +68,12 @@ func _run() -> void:
 	effects.sync(s,false)
 	_check(effects._batch.get_surface_count()==0,"empty room, no draws")
 	_spells()
+	s.battle.hurt=.12
+	effects.sync(s,false)
+	_check(effects._faces.size()==36,"six brief drops on unguarded injury")
+	effects.sync(s,true)
+	_check(effects._faces.is_empty(),"reduced effects remove injury drops")
+	s.battle.hurt=0.
 	var enemy := Encounters.create(s,"field/raid/3",Vector2(-2,-2),0,"Wild Wolf","Shielded")
 	s.battle.mobs.append(enemy)
 	enemy.tell = 0.5

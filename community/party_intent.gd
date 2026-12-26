@@ -3,6 +3,7 @@ extends RefCounted
 ## Formation is transient. The existing combat clocks still own all actions.
 const State = preload("res://core/state.gd")
 const Space = preload("res://combat/space.gd")
+const Scout = preload("res://community/party_scout.gd")
 const Ward = preload("res://combat/sanctuary.gd")
 
 # Match the contact geometry in Encounters._resolve, including secondary blasts.
@@ -24,11 +25,18 @@ static func choose(s: State,id: String,origin: Vector2,support: bool) -> Diction
 	var best: float=-INF
 	var facing: Vector2=s.battle.direction if s.battle.swing>0.0 else s.facing
 	var crisis:=s.hp<=s.max_hp*0.35
+	# Elena and Lily aid the pilgrim, so the lamps need not block their help.
+	# Nobody spends an assist on a dead or retreating opponent.
+	var aiding := support and id in ["lily","elena"]
+	if not aiding and Ward.protected_at(s,origin):
+		return choice
 	for mob: Dictionary in s.battle.mobs:
 		if not mob.active or mob.hp<=0.0 or mob.get("fleeing",false):
 			continue
+		if not aiding and not Ward.can_target(s,mob):
+			continue
 		if support:
-			if id=="marcus" and (mob.tell<=0.0 or mob.titan): continue
+			if id=="marcus" and (mob.titan or not _incoming(mob,s.pos)): continue
 			if id=="eldric" and mob.chill>0.0: continue
 			if id=="garrett" and mob.expose>0.0: continue
 		var distance:=origin.distance_to(mob.p)
@@ -63,15 +71,40 @@ static func choose(s: State,id: String,origin: Vector2,support: bool) -> Diction
 			best=score
 	return choice
 
+static func _threatened(s: State, point: Vector2) -> bool:
+	for mob: Dictionary in s.battle.mobs:
+		if mob.tell>0 and mob.active and mob.hp>0 and not mob.get("fleeing",false) and _incoming(mob,point):
+			return true
+	return false
+
+static func _flank(s: State, p: Vector2, preferred: Vector2, support: bool) -> Vector2:
+	if not preferred.is_finite() or preferred.is_zero_approx():return Vector2.INF
+	# Fan away from the telegraph on the companion's own side first.
+	# Hold position if every alternate is in danger or behind a wall.
+	var side:=1.0 if support else -1.0
+	for angle: float in [0.0,0.62,-0.62,1.24,-1.24,1.86,-1.86]:
+		var offset:=preferred.rotated(angle*side)
+		var point:=s.pos+offset
+		if support and point.distance_squared_to(s.battle.companion)<0.5:continue
+		if _threatened(s,point):continue
+		if Space.fits(s,point) and Space.visible(s,s.pos,point) and Space.visible(s,p,point):
+			return offset
+	return Vector2.INF
+
 # Pick a short, visible step. Never chase a mark outside the player's reach.
 # Re-evaluate at a walking cadence and let the collision sweep handle each frame.
 static func post(s: State,id: String,p: Vector2,support: bool) -> Vector2:
-	if not s.battle.aggro or s.mode=="room" or p.distance_squared_to(s.pos)>4.0:
+	if not s.battle.aggro:
+		return Scout.destination(s,id)
+	if s.mode=="room" or p.distance_squared_to(s.pos)>4.0:
 		return Vector2.INF
 	var key:=&"support_post" if support else &"escort_post"
 	var plan: Dictionary=s.get_meta(key,{})
 	if plan.get("id","")==id and plan.place==s.place and plan.mode==s.mode and plan.floor_no==s.floor_no and s.elapsed<plan.until:
-		return s.pos+plan.offset if plan.offset!=Vector2.INF else Vector2.INF
+		if plan.offset==Vector2.INF:return Vector2.INF
+		var planned: Vector2=s.pos+plan.offset
+		# A newly telegraphed attack invalidates the post immediately.
+		if not _threatened(s,planned):return planned
 	var target:=choose(s,id,p,false)
 	var offset:=Vector2.INF
 	if not target.is_empty():
@@ -83,10 +116,7 @@ static func post(s: State,id: String,p: Vector2,support: bool) -> Vector2:
 			"eldric": offset=front.rotated(side*2.55)*1.35
 			"elena": offset=front.rotated(side*2.25)*(0.78 if s.hp<s.max_hp*0.5 or s.battle.hurt>0.0 else 1.3)
 			"lily": offset=front.rotated(side*1.9)*(0.85 if s.stamina<=s.max_stamina-12.0 else 1.35)
-		if offset.is_zero_approx() or offset==Vector2.INF or not Space.fits(s,s.pos+offset) or not Space.visible(s,s.pos,s.pos+offset):
-			offset=Vector2.INF
-		elif support and (s.pos+offset).distance_squared_to(s.battle.companion)<0.5:
-			offset=Vector2.INF
+		offset=_flank(s,p,offset,support)
 	s.set_meta(key,{"id":id,"place":s.place,"mode":s.mode,"floor_no":s.floor_no,"until":s.elapsed+0.22,"offset":offset})
 	return s.pos+offset if offset!=Vector2.INF else Vector2.INF
 

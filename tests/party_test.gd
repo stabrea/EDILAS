@@ -118,6 +118,8 @@ func run() -> void:
 		var foe := Monsters.create(s,"practice",Vector2(1,0),0,"Wild Wolf")
 		s.battle.mobs=[foe]
 		foe.tell=0.3
+		foe.target=s.pos
+		foe.radius=0.7
 		var old:=var_to_bytes([s.bag,s.gold,s.xp,s.battle.kills,foe.hp])
 		clock(1.2)
 		check(s.battle.fx.is_empty(),"no inactive targets")

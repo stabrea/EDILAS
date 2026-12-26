@@ -62,5 +62,5 @@ static func pluck(s: State,p: Vector2i) -> String:
 	s.facing = s.pos.direction_to(Vector2(p))
 	s.set_meta(ACTION,{"p":p,"at":s.elapsed,"day":s.day})
 	s.sound("pick")
-	s.notify("+3 apples  ·  Ripe again at dawn.")
+	s.notify("+3 apples  ·  Ripe again tomorrow.")
 	return ""

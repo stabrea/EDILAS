@@ -12,6 +12,67 @@ const REACH := 6.0
 const FIELD_KIT := ["campfire", "bridge", "lantern", "floor", "flag"]
 const SPAN := 3
 const REINFORCED := 7
+const BRICKS := int(Book.RECIPES.fired_brick.count)
+const WASHES := {
+	"sage":["Sage green", "herb", Color("4f9580")],
+	"rose":["Rosehip red", "berry", Color("a3334e")],
+	"chalk":["Chalk white", "stone", Color("f3e4c4")]
+}
+
+# The material receipt is also the work in progress. Removing the wall or
+# undoing its placement already returns exactly these quantities.
+static func brick_count(s: State, p: Vector2i) -> int:
+	var bill: Dictionary = s.craft.get("paid",{}).get(p,{}).get("wall",{})
+	return clampi(int(bill.get("fired_brick",0)),0,BRICKS) if bill.has("mortar") else -1
+
+static func wash(s: State, p: Vector2i) -> String:
+	var color := str(s.craft.get("wall_paint",{}).get(p,""))
+	return color if color in WASHES else ""
+
+static func course_size(laid: int) -> int:
+	# Alternate three stretchers with two stretchers between end headers.
+	var index := laid % 7
+	return (3 if index < 3 else 7) - index
+
+static func finish_wall(s: State, p: Vector2i, cmd: String, token: int) -> void:
+	if s.mode != "field" or s.pos.distance_to(Vector2(p)) > 2.1 or "wall" not in s.blocks.get(p,[]):
+		s.notify("Stand beside your wall first.")
+		return
+	if token != s.craft.serial:
+		s.notify("Check the wall again.")
+		return
+	var laid := brick_count(s,p)
+	var bill := {}
+	var note := ""
+	if cmd == "bed" and laid < 0:
+		bill = {"mortar":1}
+		note = "Mortar spread. Lay the first brick."
+	elif cmd in ["brick","course","finish"] and laid >= 0 and laid < BRICKS:
+		var count := 1
+		if cmd == "course":
+			count = course_size(laid)
+		elif cmd == "finish":
+			count = BRICKS - laid
+		bill = {"fired_brick":count}
+		note = "Brickwork complete. Choose a paint or keep the red brick." if laid+count == BRICKS else "%d of %d bricks laid." % [laid+count, BRICKS]
+	elif cmd in WASHES and laid == BRICKS and wash(s,p) != cmd:
+		bill = {WASHES[cmd][1]:1}
+		note = "Painted both sides in %s." % str(WASHES[cmd][0]).to_lower()
+	else:
+		return
+	var issue := Stock.change(s.bag,bill,{},Stock.CAPACITY,false)
+	if issue != "" or not s.trade(bill,{}):
+		s.notify(issue if issue != "" else "Check your pack.")
+		return
+	if cmd in WASHES:
+		# Pigment soaks into the bricks. It is never refunded as fresh food.
+		s.craft.get_or_add("wall_paint",{})[p] = cmd
+	else:
+		var receipt: Dictionary = s.craft.paid.get_or_add(p,{}).get_or_add("wall",{})
+		add_bill(receipt,bill)
+	s.craft.serial += 1
+	s.sound("pour" if cmd in WASHES or cmd == "bed" else "place")
+	s.notify(note)
 
 static func layer(id: String) -> int:
 	return int(Book.BLOCKS[id][0]) if Book.BLOCKS.has(id) else -1
@@ -154,7 +215,11 @@ static func _site(s: State, p: Vector2i, ids: Array, flags: Array[Vector2i], blo
 	if s.pos.distance_to(Vector2(p)) > REACH:
 		return "Move closer. Build within 6 tiles."
 	var tile := s.tile(p)
-	if tile.is_empty() or bool(tile.get("protected", false)):
+	# Aven needs a clear route, but paving the old garden crossings leaves
+	# them passable. Keep walls and all other work off the protected lane.
+	var garden_path:bool=s.mode=="field" and s.flags.get("northgate_life",false) and ids==["floor"] and p in [
+		Vector2i(-5,-3),Vector2i(-4,-3),Vector2i(-1,0),Vector2i(2,0),Vector2i(3,0)]
+	if tile.is_empty() or (bool(tile.get("protected", false)) and not garden_path):
 		return "Keep roads, landmarks and paths clear."
 	if int(tile.get("region", 0)) > s.unlocked:
 		return "Open this region first."
@@ -305,6 +370,7 @@ static func removal(s: State, parts: Dictionary, commit: bool) -> String:
 			if layer(id) == 1:
 				s.craft.rot.erase(p)
 			match id:
+				"wall": s.craft.get("wall_paint",{}).erase(p)
 				"garden": s.craft.plots.erase(p)
 				"coop": s.craft.hens.erase(p)
 				"chest": s.craft.chests.erase(p)

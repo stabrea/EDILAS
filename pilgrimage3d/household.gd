@@ -4,6 +4,7 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Family = preload("res://community/household.gd")
 const Story = preload("res://community/hearth_evenings.gd")
+const Clockbird = preload("res://pilgrimage3d/wren_bird.gd")
 const Lantern = preload("res://pilgrimage3d/hearth_lantern.gd")
 const Figure = preload("res://pilgrimage3d/figures.gd")
 
@@ -61,6 +62,19 @@ static func draw(s: State,clock: float,still: bool,person: Callable,bodies: Dict
 		var child := _guest(s,person,bodies,"kin_wren","worker2",Vector2(0.59,-0.90),t+0.33,still,duty,lerpf(0.66,0.97,growth),panel_dt)
 		if child:
 			child._head.scale=Vector3.ONE*lerpf(1.18,1.0,growth)
+			var body: Dictionary=bodies.kin_wren
+			var bird: Clockbird=body.get("bird")
+			var post:=Family.Post.read(s,d)
+			if post and panel_dt>0.0 and not evening:
+				if not bird or bird.kind!=post.wing:
+					if bird:bird.queue_free()
+					bird=Clockbird.new(post.wing)
+					child.add_child(bird)
+					body.bird=bird
+				bird.play(child,panel_dt,still,not post.sent or post.sent<s.day and not post.answered)
+			elif bird:
+				bird.hide()
+				bird.time=0.0
 	var birthday := s.day>1 and (s.day-1)%Family.YEAR==0
 	if age>Family.WREN_AGE and (s.day-d.joined)%Family.YEAR==0:
 		birthday=true

@@ -136,6 +136,9 @@ static func _glyph(c: CanvasItem, p: Vector2, kind: String, scale: float, col: C
 			_stroke(c, [-5,6,-5,-7,5,-7,5,6,-5,6], col)
 			_stroke(c, [-2,-3,3,-3], col)
 			_stroke(c, [-2,1,3,1], col)
+		"landmark":
+			_stroke(c, [-9,5,-3,-6,0,0,4,-4,9,5,-9,5], col)
+			c.draw_circle(Vector2(5,-7),1.7,col)
 		"flag":
 			_stroke(c, [-4,7, -4,-7, 7,-3, -4,0], col)
 		"treasure", "chest":

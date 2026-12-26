@@ -267,11 +267,14 @@ func cue(id: String, pan: float = .0) -> void:
 			id = "blackout"
 		elif score.phase >= 4:
 			id = "concord"
-	if not Cues.NOTES.has(id) or _clock < float(_cooldown.get(id,-1)):
-		return
-	_cooldown[id] = _clock + float(Cues.TIMEOUTS.get(id,.075))
-	var priority := Cues.CRITICAL.has(id)
 	var channel := "interface" if Cues.UI.has(id) else "left" if pan < -.1 else "right" if pan > .1 else "effects"
+	# Simultaneous flanks each need a warning. Keep the existing rate
+	# limit for a crowd on one side and for all non-directional effects.
+	var key := id+"_"+channel if id=="warning" else id
+	if not Cues.NOTES.has(id) or _clock < float(_cooldown.get(key,-1)):
+		return
+	_cooldown[key] = _clock + float(Cues.TIMEOUTS.get(id,.075))
+	var priority := Cues.CRITICAL.has(id)
 	var vary := _rng.randf_range(-1.2,1.2) if Cues.ORGANIC.has(id) else .0
 	if id in ["paradise","sacrifice","ascension","death"]:
 		_quiet_until = _clock + 3.2

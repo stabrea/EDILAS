@@ -1,12 +1,11 @@
 extends RefCounted
-## Only food deliberately placed here has a storage timer. An old record has
-## no larder until its first deposit. Lots never share a timer or lose grade.
+## Deposits keep their original deadlines, even if the same grade arrived
+## in several batches. Older cold lots predate the explicit cold-credit flag.
 const State = preload("res://core/state.gd")
 const Stock = preload("res://craft/stock.gd")
-const Book = preload("res://craft/book.gd")
-const PRODUCE := ["carrot","apple","berry","herb","fish","egg","meat"]
+const Food = preload("res://craft/perishables.gd")
+const PRODUCE := Food.PRODUCE
 const PLACES := {"shelf":"Open shelf","cold":"Icebox"}
-const DAYS := {"shelf":3,"cold":8}
 const SLOTS := 3
 const LIMIT := 12
 
@@ -14,11 +13,7 @@ static func available(s: State) -> bool:
 	return s!=null and s.hp>0 and s.mode=="room" and s.place=="home" and s.near("chest")
 
 static func edible(id: String) -> bool:
-	if id in PRODUCE: return true
-	var base := Stock.base(id)
-	if not Book.MEALS.has(base): return false
-	if id==base: return true
-	return id in [base+"@1",base+"@2",base+"@3",base+"@4"]
+	return Food.edible(id)
 
 static func data(s: State) -> Dictionary:
 	var raw: Variant = s.flags.get("pantry",{"serial":1,"lots":[]})
@@ -32,7 +27,9 @@ static func data(s: State) -> Dictionary:
 		counts[item.where]+=1
 		if counts[item.where]>SLOTS: return {}
 		if item.get("n") is not int or item.n<1 or item.n>LIMIT: return {}
-		if item.get("until") is not int or item.until<0 or item.until>s.day+int(DAYS[item.where]): return {}
+		if item.get("cold",false) is not bool: return {}
+		var life := Food.shelf_life(item.id) + (Food.COLD if item.get("cold",false) or item.where=="cold" else 0)
+		if item.get("until") is not int or item.until<0 or item.until>s.day+life: return {}
 		if item.get("warned") is not bool or item.get("spoiled") is not bool: return {}
 	return raw
 
@@ -61,7 +58,20 @@ static func _bill(s: State,store: Dictionary) -> Dictionary:
 			bill[lot.id] = int(bill.get(lot.id,0))+int(lot.n)
 	return bill
 
+static func _deposit(s: State, area: String, id: String, n: int) -> Array:
+	var portions: Array=Food.receipt(s.day,s.flags,{id:n})[id]
+	for part: Dictionary in portions:
+		if area=="cold" and not part.cold and part.until>0:
+			part.cold=true
+			part.until+=Food.COLD
+		part.where=area
+		part.id=id
+		part.spoiled=false
+		part.warned=false
+	return portions
+
 func day(s: State) -> void:
+	if s.craft.get("last_day",-1)!=s.day: Food.day(s)
 	if not s.flags.has("pantry"): return
 	var store := data(s)
 	if store.is_empty(): return
@@ -76,7 +86,7 @@ func day(s: State) -> void:
 			lot.warned = true
 			expiring+=lot.n
 	if expiring:
-		s.notify("Larder  ·  %d at risk tonight. Pack food or seal with herbs."%expiring)
+		s.notify("Larder  ·  %d at risk tonight. Eat or seal with herbs."%expiring)
 	if lost:
 		s.notify("Larder  ·  %d spoiled. Compost each batch for a seed."%lost)
 	if expiring or lost: store.serial+=1
@@ -90,18 +100,21 @@ func panel(s: State,page: String) -> Dictionary:
 	var parts := page.split(":")
 	var rows: Array[Dictionary] = []
 	var title := "Kitchen larder"
-	var body := "Only food stored here ages. A batch holds up to %d."%LIMIT
+	var body := "Food ages in your pack too. Use the icebox once for five extra nights."
 	var stamp := "%d:%d"%[store.serial,s.day]
 	if parts.size()==2 and parts[0]=="put" and PLACES.has(parts[1]):
 		var area := parts[1]
 		title = PLACES[area]
-		body = "Food placed here spoils on day %d. Seal a batch with one herb to keep it."%(s.day+int(DAYS[area]))
+		body = "Stored food keeps its date. Undated food starts today. Seal a batch with one herb."
 		for id: String in s.bag:
 			if not edible(id): continue
 			var count := mini(LIMIT,s.count(id))
 			if count<=0: continue
 			for quantity: int in ([1,count] if count>1 else [1]):
-				rows.append(s.row("put:%s:%s:%d:%s"%[area,id,quantity,stamp],"Store %d %s"%[quantity,Stock.title(id)],"%d in pack"%s.count(id),Stock.base(id)))
+				var portions := _deposit(s,area,id,quantity)
+				if _count(store,area)+portions.size()>SLOTS: continue
+				var detail := _freshness(s,portions[0]) if portions.size()==1 else "%d separate batches"%portions.size()
+				rows.append(s.row("put:%s:%s:%d:%s"%[area,id,quantity,stamp],"Store %d %s"%[quantity,Stock.title(id)],detail,Stock.base(id)))
 		if rows.is_empty(): body = "Bring a harvest, a dish or a drink."
 	elif parts.size()==4 and parts[0]=="lot" and parts[1].is_valid_int() and parts[2]+":"+parts[3]==stamp and int(parts[1])>=0 and int(parts[1])<store.lots.size():
 		var index := int(parts[1])
@@ -112,17 +125,17 @@ func panel(s: State,page: String) -> Dictionary:
 		if spoiled(s,lot):
 			rows.append(s.row("compost"+token,"Compost batch","Recover one seed.","seed"))
 		else:
-			rows.append(s.row("take"+token,"Take one","Return to pack.",Stock.base(lot.id)))
+			rows.append(s.row("take"+token,"Take one","Keep its storage date.",Stock.base(lot.id)))
 			if lot.n>1: rows.append(s.row("all"+token,"Take all %d"%lot.n,"Keep the original grade.","bag"))
 			if lot.until>0:
 				rows.append(s.row("seal"+token,"Seal this batch","One herb  ·  Keeps indefinitely.","herb"))
-				if lot.where=="shelf" and _count(store,"cold")<SLOTS:
+				if lot.where=="shelf" and not lot.get("cold",false) and _count(store,"cold")<SLOTS:
 					rows.append(s.row("chill"+token,"Move to icebox","Adds five nights.","crystal"))
 	else:
 		for area: String in PLACES:
 			var count := _count(store,area)
 			if count<SLOTS:
-				rows.append(s.row("page:put:"+area,PLACES[area]+"  ·  %d/%d"%[count,SLOTS],"Store food for %d nights."%DAYS[area],"crystal" if area=="cold" else "carrot"))
+				rows.append(s.row("page:put:"+area,PLACES[area]+"  ·  %d/%d"%[count,SLOTS],("Adds five nights once." if area=="cold" else "Herbs keep seven nights. Other food keeps three."),"crystal" if area=="cold" else "carrot"))
 		if store.lots.size()>1 and not _bill(s,store).is_empty():
 			rows.append(s.row("restock:all:"+stamp,"Pack all fresh food","Includes sealed batches. Leaves compost.","bag"))
 		for i: int in store.lots.size():
@@ -144,7 +157,10 @@ func act(s: State,id: String) -> String:
 		if parts[1]!="all" or store.lots.size()<2: return ""
 		var bill := _bill(s,store)
 		if bill.is_empty(): return ""
-		if not s.trade({},bill):
+		var packed := {}
+		for lot: Dictionary in store.lots:
+			if not spoiled(s,lot): Food.credit(packed,{lot.id:[lot]})
+		if not Stock.trade(s,{},bill,0,packed.food_lots):
 			s.notify("Not enough pack space. Try one batch.")
 			return ""
 		for i: int in range(store.lots.size()-1,-1,-1):
@@ -156,9 +172,14 @@ func act(s: State,id: String) -> String:
 		if not PLACES.has(area) or not edible(name) or _count(store,area)>=SLOTS: return ""
 		var n := int(parts[3])
 		if n<1 or str(n)!=parts[3] or n not in [1,mini(s.count(name),LIMIT)]: return ""
+		if n>s.count(name): return ""
+		var portions := _deposit(s,area,name,n)
+		if _count(store,area)+portions.size()>SLOTS:
+			s.notify("These portions need separate slots. Store one or make space.")
+			return ""
 		if not s.trade({name:n},{}): return ""
-		store.lots.append({"where":area,"id":name,"n":n,"until":s.day+int(DAYS[area]),"spoiled":false,"warned":false})
-		s.notify("Stored %d %s  ·  Fresh for %d nights."%[n,Stock.title(name),DAYS[area]])
+		store.lots.append_array(portions)
+		s.notify("Stored %d %s  ·  %s"%[n,Stock.title(name),_freshness(s,portions[0])])
 	else:
 		var i := int(parts[1])
 		if str(i)!=parts[1] or i<0 or i>=store.lots.size(): return ""
@@ -173,15 +194,17 @@ func act(s: State,id: String) -> String:
 				lot.until=0
 				s.notify("Sealed. This batch will keep.")
 			"chill":
-				if lot.where!="shelf" or lot.until==0 or _count(store,"cold")>=SLOTS: return ""
+				if lot.where!="shelf" or lot.until==0 or lot.get("cold",false) or _count(store,"cold")>=SLOTS: return ""
 				lot.where="cold"
-				lot.until+=5
+				lot.cold=true
+				lot.until+=Food.COLD
 				lot.warned=false
 				s.notify("Chilled. Five more nights.")
 			"take","all","compost":
 				var n: int = lot.n if cmd=="all" else 1
 				var item: String = "seed" if cmd=="compost" else lot.id
-				if not s.trade({},{item:n}):
+				var receipt := {} if cmd=="compost" else {item:[Food.portion(lot,n)]}
+				if not Stock.trade(s,{},{item:n},0,receipt):
 					s.notify("Make space in your pack first.")
 					return ""
 				lot.n-=n

@@ -102,6 +102,10 @@ static func update(s: State, dt: float, input: Dictionary) -> void:
 			damage_boss(a, 0.44 * Catalog.damage(s), "Spore")
 
 	_lingering(a, dt)
+	# A delayed hit or Imprint may already have ended this fight.
+	# Do not start another swing, wear gear or spend its stamina.
+	if a.life <= 0.0:
+		return
 	_walk(s, move, dt)
 	if a.hurt <= 0.0 and a.dash <= 0.0 and not a.guard and a.action == "" and (a.heavy_buffer > 0.0 or a.attack_buffer > 0.0):
 		_attack(s, a.heavy_buffer > 0.0, move.y > 0.45)

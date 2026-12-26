@@ -111,14 +111,14 @@ func _run() -> void:
 		game.touch.layout_for(safe,true)
 		for a: Control in [game.hud._task,game.hud._text,game.hud._alert,game.hud._prompt]:
 			for id: String in game.touch.visible_ids():
-				check(not a.get_rect().intersects(game.touch.button_rect(id)),"message clears visible touch control")
+				check(not a.get_rect().intersects(game.touch.button_rect(id)),"message clears visible touch control "+str([id,a.name,a.get_rect(),game.touch.button_rect(id)]))
 		for scale: float in [1.5,2.0]:
 			game.hud._theme_scale = scale
 			for node: Control in [game.hud._task,game.hud._text,game.hud._alert,game.hud._prompt]: node.show()
 			game.hud._layout_compact(safe,4.0)
 			for detail: Button in game.hud._notice_buttons:
 				for id: String in game.touch.visible_ids():
-					check(not detail.get_rect().intersects(game.touch.button_rect(id)),"notice button clears touch control at %s" % scale)
+					check(not detail.get_rect().intersects(game.touch.button_rect(id)),"notice button clears touch control at %s" % scale +str([id,detail.name,detail.get_rect(),game.touch.button_rect(id)]))
 			for a: Control in [game.hud._task,game.hud._text,game.hud._alert,game.hud._prompt]:
 				for b: Control in [game.hud._task,game.hud._text,game.hud._alert,game.hud._prompt]:
 					if a != b: check(not a.get_rect().intersects(b.get_rect()),"large message panels do not overlap")

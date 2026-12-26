@@ -73,14 +73,19 @@ func _initialize() -> void:
 		s.place=place
 		w.configure(s)
 		var room := _chunk(w,s,Rect2i(-8,-6,16,12))
-		var wall_high := false
-		var wall_low := true
-		for vertex: Vector3 in room[Mesh.ARRAY_VERTEX]:
-			if vertex.z < -5.5 and vertex.y>2.2:
-				wall_high = true
-			if vertex.z > 5.5 and vertex.y>0.5:
-				wall_low = false
-		_check(wall_high and wall_low,"back wall and cutaway "+place)
+		# Both sides have physical walls now. A negative surface tag
+		# lets the lens cut only the intervening face from outside.
+		var faces := {}
+		var soffit := false
+		var walls:PackedVector3Array=room[Mesh.ARRAY_VERTEX]
+		var tags:PackedVector2Array=room[Mesh.ARRAY_TEX_UV]
+		var normals:PackedVector3Array=room[Mesh.ARRAY_NORMAL]
+		for i in walls.size():
+			if walls[i].y<2.4:continue
+			if int(tags[i].y) in [-1,-2,-3,-4]:faces[int(tags[i].y)] = true
+			if tags[i].y==-8 and normals[i].y<-.99:soffit=true
+		_check(faces.size()==4,"four cutaway walls "+place)
+		_check(soffit,"ceiling visible from inside "+place)
 	s.mode="dungeon"
 	for region: int in 7:
 		s.place="dungeon%d"%region

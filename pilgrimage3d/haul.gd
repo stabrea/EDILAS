@@ -11,9 +11,9 @@ const GOLD := Color("#ffda80")
 const SHADE := Color("#180d1f")
 const AIR := 0.46
 const BOUNCE := 0.15
-const RETURN := 0.39
+const SETTLE := 0.39
 const STAGGER := 0.043
-const LIFE := AIR+BOUNCE+RETURN
+const LIFE := AIR+BOUNCE+SETTLE
 var _stock: Array[MeshInstance3D] = []
 var _used := 0
 var _items: Array[Dictionary] = []
@@ -84,29 +84,46 @@ func _burst(s: State,event: Dictionary) -> void:
 			if ids.size()>=5: break
 		if ids.size()>=5: break
 	var root := Vector3(event.p.x,0,event.p.y)
-	var toward := Vector3(_high.x,0,_high.z).normalized()*-1.0
-	if toward.is_zero_approx(): toward = Vector3.BACK
+	var toward := Vector3(event.direction.x,0,event.direction.y)
+	var across := toward.cross(UP)
+	var yaw:=atan2(-toward.z,toward.x)
 	var wood: bool = event.kind=="tree"
 	var bed: bool = event.kind=="garden"
-	var delay := Timber.FALL_SECONDS*0.78 if wood and s.has_meta(Timber.ACTION) else 0.0
+	var delay := Timber.FALL_SECONDS*0.78 if event.felling else 0.0
 	for i: int in ids.size():
 		var offset := i-(ids.size()-1)*0.5
-		var source := root + _right*offset*0.088 + UP*(0.58 if wood else 0.37)
-		var scatter := _right*offset*(0.475 if wood else 0.35)
-		var landing := root + scatter + toward*((0.69 if wood else 0.15)-0.18*(i%2))
-		# A garden bed stands above the terrain. Keep smaller crops on the
-		# soil and do not land a stray piece on the other side of a wall.
-		var cell := Vector2i(roundi(landing.x),roundi(landing.z))
-		if cell!=event.p and s.blocked(cell):
-			landing = root.lerp(landing,0.48)
-			cell = Vector2i(roundi(landing.x),roundi(landing.z))
-		landing.y = 0.163 if bed and cell==event.p else 0.022
+		var source := root + across*offset*.074 + UP*(.58 if wood else .37)
+		var landing := root + across*offset*(.32 if wood else .16)
+		landing += toward*((.64 if wood else .18)-.14*(i%2))
+		# Stop just before a wall, water, or a neighboring solid cell.
+		# Keep soil, planks and garden beds at their rendered heights.
+		var last:=root
+		var margin:=.15 if wood else .13
+		for t:int in range(1,11):
+			var sample:=root.lerp(landing,t*.1)
+			# A free centre alone can leave the end of a splinter
+			# embedded in a wall. Test the whole fragment footprint.
+			var a:=Vector2i(roundi(sample.x-margin),roundi(sample.z-margin))
+			var b:=Vector2i(roundi(sample.x+margin),roundi(sample.z+margin))
+			if _obstructed(s,event.p,a,b):break
+			last=sample
+		landing=last
+		var tile:=Vector2i(roundi(last.x),roundi(last.z))
+		var layers:Array=s.blocks.get(tile,[]) if s.mode=="field" else []
+		landing.y=.163 if "garden" in layers or (bed and tile==event.p) else .076 if "floor" in layers or "bridge" in layers else .022
 		if _items.size()>=MAX_MODELS: _items.pop_front()
 		_items.append({"id":ids[i],"event":event,"at":event.time+delay+i*STAGGER,
-			"start":source,"land":landing,"arc":0.49+0.11*((i*2+1)%3),"spin":i*2.21-0.13,
+			"start":source,"land":landing,"arc":0.49+0.11*((i*2+1)%3),"spin":yaw+(offset*.15 if wood else i*2.21-.13),
 			"lean":-1.0 if i%2 else 1.0})
 
-func _draw_piece(s: State,piece: Dictionary,age: float,reduced: bool) -> void:
+static func _obstructed(s:State,origin:Vector2i,a:Vector2i,b:Vector2i)->bool:
+	for x:int in range(a.x,b.x+1):
+		for y:int in range(a.y,b.y+1):
+			var tile:=Vector2i(x,y)
+			if tile!=origin and s.blocked(tile):return true
+	return false
+
+func _draw_piece(_s: State,piece: Dictionary,age: float,reduced: bool) -> void:
 	if _used==_stock.size():
 		var model := MeshInstance3D.new()
 		model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -120,27 +137,26 @@ func _draw_piece(s: State,piece: Dictionary,age: float,reduced: bool) -> void:
 	var air := 1.0 if reduced else minf(age/AIR,1.0)
 	var bounce := 0.0 if reduced else clampf((age-AIR)/BOUNCE,0,1)
 	var lift: float = piece.arc*4.0*air*(1.0-air)+0.094*4.0*bounce*(1.0-bounce)
-	var take := 0.0 if reduced else smoothstep(AIR+BOUNCE,LIFE,age)
+	# The inventory already owns the award. Only impact fragments and
+	# crop flecks remain at the source, never a second pickup or magnet.
+	var fade:=0. if reduced else smoothstep(AIR+BOUNCE,LIFE,age)
+	var amount:=maxf(.02,1.-fade)
 	var foot: Vector3 = piece.land
-	var to := Vector3(s.pos.x,1.04,s.pos.y)-_right*0.11
 	var from: Vector3 = piece.start
-	var radius := -mesh.get_aabb().position.y
-	var point := from.lerp(foot+UP*radius,air)+UP*lift
-	point = point.lerp(to,take)+UP*0.41*4.0*take*(1.0-take)
-	var amount := maxf(0.02,1.0-smoothstep(0.45,1.0,take))
+	var profile:=Vector3(.47,.28,.29) if piece.id=="wood" else Vector3.ONE*.58
+	var radius:float=-mesh.get_aabb().position.y*profile.y*amount
+	var point:=from.lerp(foot+UP*radius,air)+UP*lift
 	var yaw: float = piece.spin+(1.0-air)*piece.lean*2.3
 	var tilt: float = piece.lean*((1.0-air)*3.8+sin(PI*bounce)*0.19)
-	node.transform = Transform3D(Basis.from_euler(Vector3(tilt,yaw,0.0)).scaled(Vector3.ONE*amount),point)
-	if take<0.66:
+	node.transform = Transform3D(Basis.from_euler(Vector3(tilt,yaw,0.0)).scaled_local(profile*amount),point)
+	if fade<.95:
 		var shade := Vector3(point.x,foot.y,point.z)
-		_disk(shade,(0.25 if piece.id=="wood" else 0.156)*amount,0.41*clampf(1.16-point.y+foot.y,0,1))
+		_disk(shade,(.127 if piece.id=="wood" else .089)*amount,0.41*clampf(1.16-point.y+foot.y,0,1))
 	if reduced: return
-	if bounce>0 and bounce<1:
+	if bounce>0 and bounce<1 and piece.id in ["stone","ore","crystal","essence"]:
 		var shine := sin(PI*bounce)
 		_star(foot+UP*0.152+_right*0.112,shine*0.117,GOLD)
 		_star(foot+UP*0.214-_right*0.128,shine*0.067,Color.WHITE)
-	if take>0.55:
-		_star(to+UP*(take-0.55)*0.31,sin(PI*(take-0.55)/0.45)*0.088,GOLD)
 
 func _triangle(a: Vector3,b: Vector3,c: Vector3,tint: Color) -> void:
 	if not _painting:

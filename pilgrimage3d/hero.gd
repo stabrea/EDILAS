@@ -1,6 +1,8 @@
 extends Node3D
 ## One rig for the pilgrim in the wardrobe, settlements and duels.
 ## The origin is between the feet, local +Z faces the target.
+const WeaponForms = preload("res://pilgrimage3d/weapon_forms.gd")
+const Inventory = preload("res://craft/gear.gd")
 const Geometry = preload("res://pilgrimage3d/hero_mesh.gd")
 const Appearance = preload("res://actors/appearance.gd")
 const Face = preload("res://pilgrimage3d/hero_face.gd")
@@ -27,10 +29,17 @@ var _feet: Array[Node3D] = []
 var _fins: Array[MeshInstance3D] = []
 var _wear_fins := false
 var _weapon: MeshInstance3D
+var _offhand: MeshInstance3D
 var _meal: Food
 var _meal_item := "stew"
+var _carried: MeshInstance3D
+var _bite_owner := -1
+var _bite_id := 0
+var _bite_start := -1.0
+var _bite_done := false
 var _kit := {}
 var _weapon_name := "sword"
+var _armor := ""
 var _appearance := {}
 var _detailed := false
 var _width := 1.0
@@ -43,9 +52,18 @@ var expression := FacialMotion.new()
 var _years := 23
 var _guard_time := -10.0
 var _guard_load := 0.0
+var _gait := preload("res://pilgrimage3d/hero_gait.gd").new()
+var _travel := false
+var _threat := false
+var _travel_breath := 0.0
+var _travel_heave := 0.0
+var _travel_expression := Basis.IDENTITY
 var _exertion := preload("res://pilgrimage3d/exertion.gd").new()
 
 func set_exertion(stamina: float, cap: float, combat: bool, dt: float, reduced: bool, session_id: int) -> void:
+	if _exertion.owner_id!=session_id:
+		_gait.reset()
+	_threat = combat
 	_exertion.step(stamina,cap,combat,dt,reduced,session_id)
 
 func set_years(years: int) -> void:
@@ -95,9 +113,43 @@ func _mesh(parent: Node3D, label: String, offset: Vector3) -> MeshInstance3D:
 	part.position = offset
 	return part
 
-func configure(look: Dictionary, detailed: bool = true) -> void:
+# Mirror the active bonus in Workshop. A spare in the pack or an empty
+# equipment slot must never change the player's silhouette.
+static func armor_for(s: Inventory.State) -> String:
+	var kind: String = s.craft.get("armor","")
+	return kind if kind in Inventory.ARMOR and s.count(kind)>0 else ""
+
+func _tunic() -> void:
+	Clothes.build(_geo, _appearance, _detailed, _armor)
+	_geo.finish_type = Vector2(0.65,0.0) # Skin, not the metal of the previous clasp.
+	_geo.loft([[1.40,0.082,0.078,0,-0.016],[1.49,0.069,0.074,0,0],[1.58,0.079,0.078,0,0.008]],_geo.skin.darkened(0.14))
+
+func set_armor(kind: String) -> void:
+	if kind==_armor:
+		return
+	var equipped := Inventory.base(kind)
+	if equipped not in Inventory.ARMOR:
+		equipped = ""
+	if equipped==_armor:
+		return
+	_armor = equipped
+	if not is_instance_valid(_root) or _geo.sleepwear:
+		return
+	# Preserve the existing sockets, hand poses, cloth momentum and wetness.
+	_tunic()
+	_body.get_node("Anatomy").redress(self,_geo.finish())
+	for i in 2:
+		Limbs.upper_arm(_geo,_appearance,_detailed,-1.0 if i==0 else 1.0,_armor)
+		(_shoulders[i] as MeshInstance3D).mesh = _geo.finish()
+	Drape.cape(_geo,_appearance,_detailed,_armor)
+	(_cape as MeshInstance3D).mesh = _geo.finish()
+
+func set_climate(indoors:bool, rain:float)->void:
+	_drapery.set_climate(indoors,rain)
+
+func configure(look: Dictionary, detailed: bool = true, sleepwear: bool = false) -> void:
 	var clean := Appearance.normalize(look)
-	if clean == _appearance and _detailed == detailed and is_instance_valid(_root):
+	if clean == _appearance and _geo.sleepwear == sleepwear and _detailed == detailed and is_instance_valid(_root):
 		return
 	if is_instance_valid(_root):
 		_root.free()
@@ -113,17 +165,17 @@ func configure(look: Dictionary, detailed: bool = true) -> void:
 	_detailed = detailed
 	_width = [1.0,0.866,1.14][clean.body]
 	_geo.paint(clean, Appearance.SWATCHES.skin[clean.skin], Appearance.SWATCHES.color[clean.color])
+	_geo.sleepwear = sleepwear
 	_root = _node(self,"Hips",Vector3(0,HIP,0))
 	_body = _node(_root,"Spine",Vector3.ZERO)
-	Clothes.build(_geo, clean, detailed)
-	_geo.loft([[1.40,0.082,0.078,0,-0.016],[1.49,0.069,0.074,0,0],[1.58,0.079,0.078,0,0.008]],_geo.skin.darkened(0.14))
+	_tunic()
 	_mesh(_body,"Tunic",Vector3(0,-HIP,0)).scale = Vector3(_width,1.0,lerpf(_width,1.0,0.35))
 	_head = MeshInstance3D.new()
 	_head.name = "Head"
 	_body.add_child(_head)
 	_head.position = Vector3(0,1.675-HIP,0.012)
 	expression.rebuild(_head as MeshInstance3D,_geo,clean,detailed,_years)
-	Drape.cape(_geo,clean,detailed)
+	Drape.cape(_geo,clean,detailed,_armor)
 	_cape = _mesh(_body,"Mantle",Vector3(0,1.432-HIP,-0.097))
 	_cape.scale = Vector3(_width,1,1)
 	Drape.tails(_geo,detailed)
@@ -131,12 +183,13 @@ func configure(look: Dictionary, detailed: bool = true) -> void:
 	_drapery.bind_garments(_cape as MeshInstance3D,_scarf as MeshInstance3D)
 	for side: float in [-1.0,1.0]:
 		var suffix := "Right" if side<0 else "Left"
-		Limbs.upper_arm(_geo,clean,detailed,side)
+		Limbs.upper_arm(_geo,clean,detailed,side,_armor)
 		var shoulder := _mesh(_body,"Shoulder"+suffix,Vector3(0.228*side*_width,1.363-HIP,0))
 		Limbs.forearm(_geo,clean,detailed,side)
 		var elbow := _mesh(shoulder,"Elbow"+suffix,Vector3(0,-0.307,0))
 		Hands.hand(_geo,side,detailed)
 		var hand := _mesh(elbow,"Grip"+suffix,Vector3(0,-0.261,0))
+		hand.mesh = Hands.articulate(_geo,hand.mesh,side,detailed)
 		_shoulders.append(shoulder)
 		_elbows.append(elbow)
 		_hands.append(hand)
@@ -149,6 +202,7 @@ func configure(look: Dictionary, detailed: bool = true) -> void:
 		_thighs.append(thigh)
 		_knees.append(knee)
 		_feet.append(foot)
+	Limbs.bind(self)
 	_kit.clear()
 	_weapon = MeshInstance3D.new()
 	_weapon.name = "Weapon"
@@ -160,21 +214,84 @@ func configure(look: Dictionary, detailed: bool = true) -> void:
 	pose(0.0,0.0,"idle",0.0)
 
 func equip(weapon: String) -> void:
-	match weapon:
-		"axe","hammer": _weapon_name = "axe"
-		"staff","spear","wand","totem": _weapon_name = "staff"
-		"bow","crossbow": _weapon_name = "bow"
-		_: _weapon_name = "sword"
+	var id:=Inventory.base(weapon)
+	_weapon_name=id if id in Inventory.WEAPONS else "sword"
 
 func _weapon_mesh(id: String) -> ArrayMesh:
 	if not _kit.has(id):
-		match id:
-			"axe": Hands.axe(_geo,_detailed)
-			"staff": Hands.staff(_geo,_detailed)
-			"bow": Hands.bow(_geo,_detailed)
-			_: Hands.sword(_geo,_detailed)
+		WeaponForms.make(_geo,id,_detailed)
 		_kit[id] = _geo.finish()
 	return _kit[id]
+
+func _pair(model:ArrayMesh,kind:String)->void:
+	if kind not in WeaponForms.PAIRED:
+		if is_instance_valid(_offhand):_offhand.hide()
+		return
+	if not is_instance_valid(_offhand):
+		_offhand=MeshInstance3D.new()
+		_offhand.name="SecondGrip"
+		_weapon.add_child(_offhand)
+	if _offhand.mesh!=model:_offhand.mesh=model
+	_offhand.show()
+
+func meal_phase(s: RefCounted, free_hands: bool, reduced: bool) -> float:
+	var current:=int(s.get_meta(&"serving_id",0))
+	if current<=0:return -1.0
+	if _bite_owner!=s.get_instance_id() or _bite_id!=current:
+		_bite_owner=s.get_instance_id()
+		_bite_id=current
+		_bite_start=-1.0
+		_bite_done=false
+	if _bite_done:return -1.0
+	var now:=float(s.elapsed)
+	var age:=now-float(s.flags.get("last_meal_at",-10.0))
+	if age<0.0 or age>2.8 or s.hp<=0:
+		_bite_done=true
+		return -1.0
+	# Combat takes priority. An interrupted lift can restart after the
+	# move, but never repeat a completed bite or postpone another input.
+	if not free_hands:
+		if _bite_start>=0 and now-_bite_start>=(Food.FIRST*1.22 if s.flags.get("last_meal_item","")=="apple" else .69):_bite_done=true
+		_bite_start=-1.0
+		return -1.0
+	if _bite_start<0:_bite_start=now
+	var phase:=(now-_bite_start)/1.22
+	if phase>=1.0:
+		_bite_done=true
+		return -1.0
+	return .20 if reduced else phase
+
+func _carry_for_meal(model: ArrayMesh, kind: String) -> void:
+	if not _meal.visible:
+		if is_instance_valid(_carried):_carried.hide()
+		return
+	if not is_instance_valid(_carried):
+		_carried=MeshInstance3D.new()
+		_carried.name="Stowed"
+		_carried.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_body.add_child(_carried)
+	_carried.mesh=model
+	_carried.transform=_back_carry(kind)
+	_carried.show()
+
+func _back_carry(kind: String) -> Transform3D:
+	var along:=Vector3(.57,-.82,-.16).normalized()
+	# Present the flat of the blade across the back. The quillons lie
+	# parallel to the mantle rather than pointing into the shoulder.
+	var normal:=Vector3.FORWARD.slide(along).normalized()
+	var frame:=Basis(normal,along.cross(normal),along)
+	var grip:=Vector3(-.259,.535,-.247)
+	if kind in ["bow","staff","spear","hammer","scythe","totem"]:grip=Vector3(-.01,.207,-.31)
+	if kind=="shield":
+		frame=Basis(Vector3.UP,PI)
+		grip=Vector3(.009,.223,-.282)
+	if kind in ["fists","claws"]:
+		frame=Basis(Vector3.UP,PI)
+		grip=Vector3(.064,.023,-.25)
+	if kind=="crossbow":
+		frame=Basis(Vector3.RIGHT,PI*.43)
+		grip=Vector3(0.,.368,-.30)
+	return Transform3D(frame,grip-frame*Food.GRIP)
 
 func set_meal(item: String) -> void:
 	_meal_item = item
@@ -308,7 +425,7 @@ func pose(time: float, speed: float, action: String, phase: float) -> void:
 	_meal.visible = action=="eat"
 	if _meal.visible:
 		_meal.prepare(_geo,_meal_item)
-	var nod := _meal.nod(t) if _meal.visible else 0.0
+	var nod := _meal.nod(t) if _meal.visible and not _exertion.still else 0.0
 	var fish := action=="fish"
 	var swim := action=="swim"
 	_show_fins(swim)
@@ -346,19 +463,25 @@ func pose(time: float, speed: float, action: String, phase: float) -> void:
 	_body.rotation.x += 0.18*recoil-0.21*flinch
 	_body.rotation.x += heave*(0.225-breath*0.073)
 	_body.rotation.x = lerpf(_body.rotation.x,0.91+strike*0.09,duck)
+	# Rebuild from a unit frame. Reusing the previous pose's residual
+	# scale here squares the error each time we extract a gaze delta.
+	_head.basis = Basis.IDENTITY
 	_head.rotation = Vector3(-_body.rotation.x*0.60+breath*0.019+nod-0.31*duck,-_body.rotation.y*0.67+0.052*sin(time*1.37),0.026*sin(time*1.31))
 	_head.rotation.x += heave*(0.078-0.021*breath)*(1.0-duck)
 	_head.rotation.x -= 0.168*flinch
 	_head.rotation.z += 0.172*flinch
-	_drapery.pose(time,move,action,t,_body.rotation,_exertion.still)
+	_drapery.pose(time,move,action,t,_body.rotation,_exertion.still,transform)
 	_cape.rotation.x += 0.24*brake+0.22*recoil+0.183*thrust
 	_cape.rotation.y -= 0.32*brake
 	_scarf.rotation.y += 0.57*thrust+0.28*brake
 	_weapon.visible = not swim and not _meal.visible and not fish
 	var weapon_mesh := _weapon_mesh(kind)
+	_carry_for_meal(weapon_mesh,kind)
 	if _weapon.mesh != weapon_mesh:
 		_weapon.mesh = weapon_mesh
-	_weapon.rotation = Vector3.ZERO
+	_weapon.transform = Transform3D.IDENTITY
+	_pair(weapon_mesh,kind)
+	_meal.fingers(_hands,t)
 	for i in 2:
 		var side := -1.0 if i==0 else 1.0
 		var swing := side*cos(gait)*walk
@@ -461,15 +584,41 @@ func pose(time: float, speed: float, action: String, phase: float) -> void:
 			_feet[i].rotation = Vector3(1.35-0.12*side*cos(gait),0,0)
 	if cutting:
 		_blade_line(t,heavy,drop,drive*(1.0-duck))
+	if is_instance_valid(_offhand) and _offhand.visible:WeaponForms.pair(self,true)
+	if kind not in ["sword","axe"]:
+		WeaponForms.apply(self,kind,action,t,guard)
 	if _meal.visible:
 		_meal.present(t,_head.transform*Vector3(0,-0.094,0.124),_reach_food)
-	expression.pose(_head as MeshInstance3D,time,action,_exertion.still,_detailed)
+	_travel = action in ["idle","walk"] and guard<=0.0 and duck<=0.0
+	_travel_heave = heave
+	_travel_breath = breath
+	var neutral := _head.basis
+	expression.pose(_head as MeshInstance3D,time,action,_exertion.still,_detailed,t,_meal.style==Food.Style.DRINK,_meal.jaw(t) if action=="eat" else -1.)
+	_travel_expression = (neutral.transposed()*_head.basis).orthonormalized()
 	_exertion.draw_beads(_body,_head.transform,_shoulders,_elbows,_appearance,_detailed,action)
 
 # The ground plane remains the actor's origin. Only the skeleton jumps, so
 # its contact shadow, attack hitboxes and movement sweep never leave the floor.
 func trail_pose(time: float, speed: float, dive: float, run: float, leap: float, still: bool) -> void:
 	if not is_instance_valid(_root): return
+	if _travel and leap<0 and dive<=0.0:
+		_gait.advance(time,transform,_width,still)
+		_gait.apply(self,time,_travel_breath,_travel_heave,still,_threat)
+		if not _threat:
+			# Keep a single visible weapon. Cancel the wrist transform so
+			# the back socket follows the torso until the next combat pose.
+			var arm := _shoulders[0].transform*_elbows[0].transform*_hands[0].transform
+			_weapon.transform = arm.inverse()*_back_carry(_weapon_name)
+			var palm := _hands[0] as MeshInstance3D
+			if palm.get_blend_shape_count()>0:
+				palm.set_blend_shape_value(0,1.0-0.46*_gait.run*_gait.drive)
+			WeaponForms.pair(self,true)
+		elif _weapon_name not in ["sword","axe"]:
+			WeaponForms.apply(self,_weapon_name,"walk",0.,0.)
+		if _exertion.heat>0.24:
+			_exertion.draw_beads(_body,_head.transform,_shoulders,_elbows,_appearance,_detailed,"walk")
+		return
+	_gait.reset()
 	if leap>=0:
 		var flight := clampf((leap-0.12)/0.74,0,1)
 		var lift := 4.0*flight*(1.0-flight)

@@ -185,8 +185,18 @@ static func equip(s: State, id: String) -> bool:
 	if item.owner != "bag":
 		return false
 	if base(item.kind) in WEAPONS:
+		# On returning to a style, equip the same physical blade. Also
+		# remember an equipped copy from a save made before this option.
+		var preferred: Variant = s.flags.get("weapon_copies",{})
+		if not preferred is Dictionary:
+			preferred = {}
+		var prior: Dictionary = reg.instances.get(reg.equipped_weapon,{})
+		if not prior.is_empty() and prior.owner == "bag":
+			preferred[base(prior.kind)] = prior.id
 		reg.equipped_weapon = id
 		s.weapon = base(item.kind)
+		preferred[s.weapon] = id
+		s.flags.weapon_copies = preferred
 	elif base(item.kind) in ARMOR:
 		reg.equipped_armor = id
 		s.craft.armor = item.kind
@@ -210,6 +220,11 @@ static func select_weapon(s: State, kind: String) -> bool:
 		if item.owner == "bag" and base(item.kind) == kind:
 			s.weapon = kind
 			return true
+	var preferred: Variant = s.flags.get("weapon_copies",{})
+	if preferred is Dictionary and preferred.get(kind) is String:
+		var chosen: Dictionary = reg.get("instances",{}).get(preferred[kind],{})
+		if not chosen.is_empty() and chosen.owner == "bag" and base(chosen.kind) == kind:
+			return equip(s,chosen.id)
 	for item: Dictionary in items(s,"bag"):
 		if base(item.kind) == kind:
 			return equip(s,item.id)

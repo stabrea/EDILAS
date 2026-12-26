@@ -2,6 +2,8 @@ extends RefCounted
 ## A cell remains a stack of separate visible layers. Mesh caches contain only
 ## placement-independent geometry, never the player's mutable station data.
 const State = preload("res://core/state.gd")
+const Build = preload("res://craft/building.gd")
+const Hen = preload("res://pilgrimage3d/coop_hen.gd")
 const Batch = preload("res://pilgrimage3d/prop_batch.gd")
 const Props = preload("res://pilgrimage3d/props.gd")
 const STATIONS := ["bed","stove","workbench","chest","table","furnace","lantern","brew","anvil","loom","arcane","campfire"]
@@ -16,11 +18,13 @@ const PLASTER := Color("dbaf7e")
 const BOARD := [Color("a96742"),Color("995936"),Color("ac7348"),Color("bc7d51")]
 const BRICK := [Color("7c7575"),Color("92867f"),Color("88797a"),Color("9d8879")]
 const SLATE := [Color("b24f36"),Color("a74834"),Color("994536"),Color("c95c36")]
+const CLAY := [Color("b9573a"), Color("a64a31"), Color("cc714c"), Color("b36042"), Color("9e4533")]
 static var _cache: Dictionary = {}
 
 static func signature(s: State, cell: Vector2i) -> int:
 	var stack: Array = s.blocks.get(cell,[])
-	return hash([stack,s.craft.get("rot",{}).get(cell,0),s.craft.get("plots",{}).get(cell,{}),
+	var finish := [Build.brick_count(s,cell),Build.wash(s,cell)] if "wall" in stack else []
+	return hash([stack,finish,s.craft.get("rot",{}).get(cell,0),s.craft.get("plots",{}).get(cell,{}),
 		s.craft.get("hens",{}).get(cell,{}),s.craft.get("jobs",{}).has(cell),s.flags.get("reduced",false)])
 
 static func make(s: State, cell: Vector2i) -> Node3D:
@@ -42,13 +46,20 @@ static func make(s: State, cell: Vector2i) -> Node3D:
 		else:
 			var variant := posmod(cell.x*3+cell.y*7,4)
 			var plot: Dictionary = s.craft.get("plots",{}).get(cell,{})
-			var eggs := mini(3,int(s.craft.get("hens",{}).get(cell,{}).get("eggs",0)))
+			var eggs := mini(10,int(s.craft.get("hens",{}).get(cell,{}).get("eggs",0)))
+			var fed:bool = s.craft.get("hens",{}).get(cell,{}).get("fed",false)
 			var key := id
+			var bricks := -1
+			var wash := ""
 			match id:
+				"wall":
+					bricks = Build.brick_count(s,cell)
+					wash = Build.wash(s,cell) if bricks == Build.BRICKS else ""
+					key += str(bricks) + wash
 				"garden":
 					angle = 0.0
 					key += str([plot.get("stage",0),plot.get("wet",false),plot.get("growth",0),plot.get("crop","")])
-				"coop": key += str(eggs)
+				"coop": key += str([eggs,fed])
 				"floor","bridge","roof":
 					lift = 0.0
 					angle = 0.0
@@ -57,18 +68,22 @@ static func make(s: State, cell: Vector2i) -> Node3D:
 			if not _cache.has(key):
 				var mesh := Batch.new()
 				match id:
-					"wall","door": _wall(mesh,id=="door")
+					"wall","door": _wall(mesh,id=="door",bricks,wash)
 					"floor","bridge": _floor(mesh,id=="bridge",variant)
 					"roof": _roof(mesh,variant)
 					"iron_beam": _beam(mesh)
 					"flag": _flag(mesh,variant)
 					"garden": _garden(mesh,plot)
 					"hopper": _hopper(mesh)
-					"coop": _coop(mesh,eggs)
+					"coop": _coop(mesh,eggs,fed)
 				_cache[key] = mesh.timber.finish()
 			var surface := MeshInstance3D.new()
 			surface.mesh = _cache[key]
 			part.add_child(surface)
+			if id == "coop":
+				var hen := Hen.new()
+				hen.configure(s,cell,fed)
+				part.add_child(hen)
 		part.name = id.capitalize().replace(" ","")
 		part.position.y = lift
 		part.rotation.y = angle
@@ -90,7 +105,7 @@ static func _floor(m: Batch, bridge: bool, variant: int) -> void:
 			m.tube(Vector3(x,-0.36,-0.33),Vector3(x,0.146,-0.33),0.074,0.067,OAK,7)
 			m.tube(Vector3(x,0.098,-0.33),Vector3(x,0.124,-0.33),0.078,0.078,IRON,7)
 
-static func _wall(m: Batch, doorway: bool) -> void:
+static func _wall(m: Batch, doorway: bool, bricks: int, wash: String) -> void:
 	for side: float in [-1.0,1.0]:
 		var x := side*0.447
 		m.box(Vector3(x,1.16,0),Vector3(0.106,2.32,0.205),OAK)
@@ -105,15 +120,45 @@ static func _wall(m: Batch, doorway: bool) -> void:
 			m.box(Vector3(0.31*side,2.087,0),Vector3(0.112,0.36,0.18),OAK,Vector3(0,0,-0.69*side))
 			m.box(Vector3(0,2.255,side*0.139),Vector3(0.118,0.118,0.043),BRONZE,Vector3(0,0,PI*0.25))
 		return
-	m.box(Vector3(0,1.235,0),Vector3(0.791,2.012,0.116),PLASTER)
 	for row in 2:
 		for i in 3:
 			m.box(Vector3((i-1)*0.26,0.075+0.15*row,0),Vector3(0.253,0.144,0.18),BRICK[(row*3+i)%4])
+	if bricks >= 0:
+		_brickwork(m,bricks,wash)
+		return
+	m.box(Vector3(0,1.235,0),Vector3(0.791,2.012,0.116),PLASTER)
 	for y: float in [0.37,1.31]:
 		m.box(Vector3(0,y,0),Vector3(0.81,0.108,0.181),OAK)
 	m.box(Vector3(0,0.83,0),Vector3(0.094,1.162,0.165),OAK,Vector3(0,0,0.71))
 	for side: float in [-1.0,1.0]:
 		m.box(Vector3(0.185*side,1.76,0),Vector3(0.086,0.916,0.15),OAK,Vector3(0,0,0.436*side))
+
+static func _brickwork(m: Batch, count: int, wash: String) -> void:
+	# A recessed bed shows through the joints on both sides. Each second
+	# course begins and ends with a header, staggering the vertical seams.
+	var pigment: Color = Build.WASHES[wash][2] if wash != "" else Color.WHITE
+	var grout := Color("bca991") if wash == "" else pigment.darkened(0.26)
+	m.box(Vector3(0,1.255,0),Vector3(0.791,1.914,0.125),grout)
+	m.box(Vector3(0,0.33,0),Vector3(0.811,0.064,0.213),BRICK[1])
+	var n := 0
+	for row in 12:
+		var across := Build.course_size(n)
+		var x := -0.39
+		for column in across:
+			if n >= count:
+				return
+			var header := across == 4 and column in [0,3]
+			var width := 0.13 if header else 0.26
+			var index := (row*3+column*2+row*row)%CLAY.size()
+			var tint: Color = CLAY[index]
+			if wash != "":
+				tint = tint.lerp(pigment,0.87).darkened(0.018*index)
+			var center := Vector3(x+width*0.5,0.362+(float(row)+0.5)*0.154,0)
+			var depth := 0.164 + 0.004*index
+			m.box(center,Vector3(width-0.012,0.141,depth),tint)
+			m.box(center+Vector3.UP*0.071,Vector3(width-0.019,0.006,depth-0.007),tint.lightened(0.14))
+			x += width
+			n += 1
 
 static func _beam(m: Batch) -> void:
 	m.box(Vector3(0,2.38,0),Vector3(1,0.245,0.142),IRON)
@@ -189,7 +234,7 @@ static func _hopper(m: Batch) -> void:
 		m.box(d*0.317+Vector3.UP*0.862,Vector3(0.13,0.044,0.15),BRONZE,Vector3(0,a,0))
 	m.timber.tri(Vector3(0.33,0.768,0),Vector3(-0.135,0.768,-0.23),Vector3(-0.135,0.768,0.23),BRONZE)
 
-static func _coop(m: Batch, eggs: int) -> void:
+static func _coop(m: Batch, eggs: int, fed: bool) -> void:
 	for x: float in [-0.38,0.38]:
 		m.box(Vector3(x,0.382,0),Vector3(0.094,0.763,0.68),OAK)
 		m.box(Vector3(0.235*x/0.38,0.81,0),Vector3(0.579,0.064,0.86),SLATE[0],Vector3(0,0,-x*1.36))
@@ -197,12 +242,25 @@ static func _coop(m: Batch, eggs: int) -> void:
 	m.box(Vector3(0,0.52,-0.30),Vector3(0.68,0.542,0.063),DARK)
 	m.box(Vector3(0,0.363,0.01),Vector3(0.67,0.115,0.60),THATCH)
 	var cream := Color("fff5c9")
-	m.pot(Vector3(-0.095,0.503,0.029),Vector3(0.201,0.142,0.145),cream)
-	m.pot(Vector3(-0.159,0.628,0.157),Vector3.ONE*0.095,cream)
-	m.pot(Vector3(-0.159,0.72,0.157),Vector3(0.049,0.061,0.070),Color("dc4435"))
-	m.tube(Vector3(-0.159,0.611,0.229),Vector3(-0.159,0.593,0.314),0.04,0.002,BRONZE,5)
-	for j in eggs:
+	Hen.nest(m,fed)
+	for j in mini(eggs,3):
 		m.pot(Vector3(0.06+j*0.113,0.46,0.223),Vector3(0.05,0.076,0.05),cream,7)
+	if eggs<=3:return
+	# A two-row collection tray slides under the straw once the nest
+	# is full. At ten and above a tied cloth signals additional stock.
+	m.box(Vector3(.113,.025,.215),Vector3(.408,.04,.289),OAK)
+	for side:float in [-1.,1.]:
+		m.box(Vector3(.113+side*.192,.081,.215),Vector3(.018,.104,.284),BRONZE)
+		m.box(Vector3(.113,.071,.215+side*.137),Vector3(.39,.080,.014),BOARD[2])
+	m.box(Vector3(.113,.084,.365),Vector3(.098,.024,.018),DARK)
+	for i:int in mini(eggs-3,6):
+		var at:=Vector3(.113+(i%3-1)*.112,.105,.278-.126*floori(i/3.))
+		m.pot(at,Vector3(.048,.064,.048),cream.darkened(.04*(i%3)),6)
+	if eggs>=10:
+		m.box(Vector3(.113,.188,.215),Vector3(.414,.032,.294),Color("558a86"))
+		m.box(Vector3(.113,.192,.215),Vector3(.033,.044,.304),THATCH)
+		m.box(Vector3(.113,.192,.215),Vector3(.422,.044,.024),THATCH)
+		m.pot(Vector3(.113,.218,.215),Vector3(.038,.019,.029),THATCH,6)
 
 static func _flag(m: Batch, variant: int) -> void:
 	m.tube(Vector3.ZERO,Vector3.UP*0.285,0.30,0.211,BRICK[variant],8)

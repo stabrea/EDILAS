@@ -1,14 +1,17 @@
 extends RefCounted
 
 const State = preload("res://core/state.gd")
+const Food = preload("res://craft/perishables.gd")
 const Stock = preload("res://craft/stock.gd")
 const Build = preload("res://craft/building.gd")
 const Book = preload("res://craft/book.gd")
+const Irrigation = preload("res://craft/irrigation.gd")
 const Works = preload("res://craft/workshop.gd")
 const Smith = preload("res://craft/smithy.gd")
 const Gear = preload("res://craft/gear.gd")
 const COMFORT := {"table":1, "bed":2, "lantern":1, "campfire":2, "stove":2, "garden":1, "brew":1, "coop":1, "workbench":1}
 const HOME_CHEST := "home"
+const Southbank = preload("res://world/southbank.gd")
 const CROPS := {
 	"carrot":["Carrots",1,2,0,"Spring"],
 	"berry":["Rosehips",2,4,1,"Summer"],
@@ -21,6 +24,7 @@ static func day(s: State) -> void:
 		return
 	s.craft.last_day = s.day
 	var rain := s.weather in ["rain", "storm", "drizzle"]
+	if rain: s.flags.erase(Irrigation.CAN)
 	for p: Vector2i in s.craft.plots:
 		var plot: Dictionary = s.craft.plots[p]
 		var shower: bool = rain and "roof" not in s.blocks.get(p, [])
@@ -32,7 +36,9 @@ static func day(s: State) -> void:
 				var bonus: bool = season == crop[3] or (season == 3 and "roof" in s.blocks.get(p, []))
 				plot.stage = 2
 				plot.amount = int(crop[2]) + int(bonus)
-		plot.wet = shower
+		# An existing watering covers this growth step. Only an unused
+		# shower can moisten the soil for the next one.
+		plot.wet = shower and (plot.stage!=1 or plot.wet)
 	for hen: Dictionary in s.craft.hens.values():
 		if hen.fed:
 			hen.eggs += 1
@@ -64,11 +70,15 @@ static func enclosed(s: State, p: Vector2i) -> bool:
 # Repeated furnishings never stack within the same hearth.
 static func hearth(s: State) -> int:
 	var center := Vector2i(-5, 0) if s.mode == "room" else Vector2i(s.pos.round())
+	var area := Rect2i(center-Vector2i(4,4),Vector2i(9,9))
+	if s.mode=="room" and s.place=="home" and s.flags.get("southbank",false)==true:
+		# Measure nearby comforts from the actual house exterior.
+		area = Southbank.footprint(Southbank.PLOTS.home).grow(4)
 	var unique: Dictionary = {}
 	var sheltered := false
-	for x: int in range(-4,5):
-		for y: int in range(-4,5):
-			var p := center + Vector2i(x,y)
+	for x: int in range(area.position.x,area.end.x):
+		for y: int in range(area.position.y,area.end.y):
+			var p := Vector2i(x,y)
 			for id: String in s.blocks.get(p, []):
 				unique[id] = true
 				if id == "bed" and s.mode == "field" and Works.nearby(s,p):
@@ -101,6 +111,7 @@ static func garden(s: State, p: Vector2i, cmd: String) -> void:
 		s.sound("plant")
 		s.notify("%s planted. %s" % [CROPS[plot.crop][0], "Water before bed." if not plot.wet else "The soil is wet."])
 	elif cmd == "water" and not plot.wet and plot.stage == 1:
+		if not Irrigation.spend(s,p): return
 		plot.wet = true
 		s.sound("pour")
 		s.notify("Watered. Check again tomorrow.")
@@ -155,6 +166,7 @@ static func transfer(s: State, key: Variant, deposit: bool, id: String, n: int) 
 	var chest: Dictionary = s.craft.chests[key]
 	var ok := Stock.move(s.bag, chest, id, n, Stock.CHEST) if deposit else Stock.move(chest, s.bag, id, n, Stock.CAPACITY)
 	if ok:
+		Food.chest_move(s,key,deposit,id,n)
 		s.sound("loot")
 		s.notify(("Stored " if deposit else "Took ") + Stock.list({id:n}))
 	else:
@@ -186,12 +198,46 @@ static func chest_panel(s: State, key: Variant, deposit: bool) -> Dictionary:
 		var amount := int(src[id])
 		if amount <= 0:
 			continue
+		var owner: Dictionary = s.flags if deposit else s.flags.get("chest_food",{}).get(key,{})
+		var hint := Food.hint(s.day,owner,id,amount)
+		if hint!="": hint=" · "+hint
 		var cmd := "put" if deposit else "take"
 		var action := "transfer:%s:%s:" % [cmd,id]
-		rows.append(s.row(action + "1:" + suffix, Stock.title(id), "Move 1 of %d" % amount, Stock.base(id)))
+		rows.append(s.row(action + "1:" + suffix, Stock.title(id), "Move 1 of %d" % amount+hint, Stock.base(id)))
 		if amount > 1:
-			rows.append(s.row(action + "%d:" % amount + suffix, "All %d %s" % [amount, Stock.title(id)], "Move the entire stack", Stock.base(id)))
+			rows.append(s.row(action + "%d:" % amount + suffix, "All %d %s" % [amount, Stock.title(id)], "Move the entire stack"+hint, Stock.base(id)))
 	return {"title":"Store items" if deposit else "Take items", "body":"Pack %d/%d    ·    Chest %d/%d    ·    Equipped gear stays with you." % [Stock.slots(s.bag),Stock.CAPACITY,Stock.slots(chest),Stock.CHEST], "rows":rows}
+
+static func _wall_rows(s: State, p: Vector2i, rows: Array) -> String:
+	var laid := Build.brick_count(s,p)
+	var suffix := ":%d:%d:%d" % [p.x,p.y,s.craft.serial]
+	var detail := "Timber frame  ·  Lay bricks over the plaster, then paint both sides."
+	if laid < 0:
+		rows.append(s.row("mason:bed"+suffix, "Spread mortar", "1 Mortar  ·  %d held" % s.count("mortar"), "mortar"))
+		rows.append(s.row("page:recipe:mortar", "Mix mortar by hand", "1 Stone and 1 Herb", "herb"))
+	elif laid < Build.BRICKS:
+		var remaining := Build.BRICKS-laid
+		var course := Build.course_size(laid)
+		detail = "%d / %d laid  ·  %d bricks in your pack" % [laid,Build.BRICKS,s.count("fired_brick")]
+		rows.append(s.row("mason:brick"+suffix, "Lay one brick", "1 Fired brick", "fired_brick"))
+		if course > 1 and remaining > course:
+			rows.append(s.row("mason:course"+suffix, "Finish this row", "%d Fired bricks" % course, "fired_brick"))
+		if remaining > 1:
+			rows.append(s.row("mason:finish"+suffix, "Finish the wall", "%d Fired bricks" % remaining, "wall"))
+	else:
+		var color := Build.wash(s,p)
+		var finish := "Fired brick" if color == "" else str(Build.WASHES[color][0])
+		detail = "%s  ·  Paint covers both sides. Pigment is spent when applied." % finish
+		for shade: String in Build.WASHES:
+			if shade == color:
+				continue
+			var item: String = Build.WASHES[shade][1]
+			var hint := "1 %s  ·  %d held" % [Stock.title(item),s.count(item)]
+			rows.append(s.row("mason:"+shade+suffix, "Paint " + str(Build.WASHES[shade][0]).to_lower(), hint, item))
+	if laid < Build.BRICKS:
+		rows.append(s.row("page:recipe:fired_brick", "Fire 42 bricks", "Furnace  ·  3 Stone and 1 Wood", "furnace"))
+	rows.append(s.row("go:craft:build","Building tools","Add another layer or salvage the top piece."))
+	return detail
 
 static func block_panel(s: State, p: Vector2i) -> Dictionary:
 	if not Works.nearby(s, p) or not s.blocks.has(p):
@@ -203,6 +249,8 @@ static func block_panel(s: State, p: Vector2i) -> Dictionary:
 		layers.append(Stock.title(id))
 		var tail := ":%d:%d" % [p.x,p.y]
 		match id:
+			"wall":
+				detail = _wall_rows(s,p,rows)
 			"garden":
 				var plot: Dictionary = s.craft.plots[p]
 				detail = "Rain waters open plots. Dry soil waits. A roof in winter adds one more to your harvest."
@@ -219,7 +267,11 @@ static func block_panel(s: State, p: Vector2i) -> Dictionary:
 					var unit := "night" if nights == 1 else "nights"
 					detail = "%s   ·   %d watered %s left. %s" % [spec[0], nights, unit, "Watered today." if plot.wet else "The soil is dry."]
 					if not plot.wet:
-						rows.append(s.row("water"+tail, "Water the soil", "Once before bed.", "garden"))
+						var cost := Irrigation.price(s,p)
+						if cost.is_empty():
+							detail += " " + Irrigation.EMPTY
+						else:
+							rows.append(s.row("water"+tail,"Water the soil",cost,"garden"))
 				else:
 					var count := int(plot.amount) + clampi(int(s.mod("garden")), 0, 2) + int(s.count("garden_fork") > 0)
 					rows.append(s.row("harvest"+tail, "Gather %d %s" % [count,str(spec[0]).to_lower()], "Returns one seed to plant again.", crop))

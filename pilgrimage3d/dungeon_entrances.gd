@@ -4,8 +4,17 @@ extends RefCounted
 const State = preload("res://core/state.gd")
 const Story = preload("res://story/story.gd")
 static var _story := Story.new()
-const WINCH := Vector3(-0.535,3.40,0.57)
+const WINCH := Vector3(-0.85,4.20,0.57)
+const PULLEY_BOTTOM:=3.143
+const SHAFT_START:=-1.55
+const ROOF:=AABB(Vector3(-2.35,2.51,-1.74),Vector3(4.7,2.40,2.65))
+const LEFT_WALL:=AABB(Vector3(-2.96,-.1,-1.86),Vector3(1.98,3.29,2.93))
+const RIGHT_WALL:=AABB(Vector3(.98,-.1,-1.86),Vector3(1.98,3.29,2.93))
 const WEIGHT_Y := 1.12
+const HALF_GAUGE := preload("res://pilgrimage3d/dungeon_dressing.gd").HALF_GAUGE
+const TIE_SPACING := .29
+const FIRST_TREAD := Vector3(0,.09,.152)
+const STEP := Vector3(0,-.039,.31)
 const STONES := ["746966","647363","734439","547178","ab7853","584b70","86838f"]
 const FIRES := ["ffd170","96f4a0","ff8143","67eef5","ffc370","cf95ff","fff3a5"]
 const OAK := Color("874729")
@@ -22,6 +31,9 @@ var _rng := RandomNumberGenerator.new()
 var _relief := SurfaceTool.new()
 var _lit := SurfaceTool.new()
 var _lights := false
+# End offsets (rock, lamp) for the rails and the two shoulders, in order.
+var _written:=Vector2i.ZERO
+var _ends:Array[Vector2i]=[]
 static var _stone_mat: StandardMaterial3D
 static var _light_mat: StandardMaterial3D
 static var _veil: Shader
@@ -29,6 +41,51 @@ static var _veil: Shader
 static func make(anchor: Dictionary, s: State) -> Node3D:
 	var craft := new()
 	return craft._landmark(anchor,s)
+
+# Eye and feet already share the coordinate frame of the local track.
+# A cut removes only the obstructing shoulder and its overhead beam.
+# Keep the lit wall on the far side, and never remove the track or shutter.
+static func passage_view(root:Node3D,eye:Vector3,feet:Vector3)->void:
+	if not root.has_meta("entrance") and root.get_child_count()>0:
+		root=root.get_child(0) as Node3D
+	if root==null or not root.has_meta("sections"):return
+	var choice:=0
+	if root.get_meta("open",false):
+		var head:=feet+Y*1.73
+		var belt:=feet+Y*.89
+		if LEFT_WALL.intersects_segment(eye,belt)!=null or LEFT_WALL.intersects_segment(eye,head)!=null:
+			choice=2
+		elif RIGHT_WALL.intersects_segment(eye,belt)!=null or RIGHT_WALL.intersects_segment(eye,head)!=null:
+			choice=3
+		elif ROOF.intersects_segment(eye,head)!=null:
+			choice=1
+	if root.get_meta("section",0)==choice:return
+	root.set_meta("section",choice)
+	var shell:=root.get_child(0) as MeshInstance3D
+	shell.mesh=root.get_meta("sections")[choice]
+	(root.get_node("WindingWheel") as Node3D).visible=choice==0
+	for part:String in ["Counterweight","LiftRope"]:
+		(root.get_node(part) as Node3D).visible=choice!=2
+
+# SurfaceTool emits non-indexed triangles with shared materials. Preserve
+# the entrance draw budget and avoid rebuilding geometry during an orbit.
+func _section(source:ArrayMesh,omit:int)->ArrayMesh:
+	var section:=ArrayMesh.new()
+	for i in source.get_surface_count():
+		var arrays:=source.surface_get_arrays(i)
+		# These solid-color surfaces have no normal maps. Discard the
+		# renderer-generated tangent buffer from the uncut mesh.
+		arrays[Mesh.ARRAY_TANGENT]=null
+		var first:=_ends[0][i] if omit==2 else _ends[2][i]
+		var last:=_ends[1][i] if omit==2 else first
+		var stop:=_ends[1][i] if omit==3 else _ends[2][i]
+		for key:int in [Mesh.ARRAY_VERTEX,Mesh.ARRAY_NORMAL,Mesh.ARRAY_COLOR]:
+			var cut:Variant=arrays[key].slice(0,mini(first,stop))
+			if last<stop:cut.append_array(arrays[key].slice(last,stop))
+			arrays[key]=cut
+		section.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+		section.surface_set_material(i,source.surface_get_material(i))
+	return section
 
 static func sync(node:Node3D, anchor:Dictionary, s:State) -> void:
 	if not anchor.kind in ["rift","gate","shadow","dungeon"]:
@@ -70,6 +127,7 @@ static func _sync_passage(root:Node3D, a:Dictionary, s:State) -> void:
 		root.set_meta("open",open)
 		(root.get_node("Shutter") as Node3D).visible = not open
 		(root.get_node("Approach") as Node3D).visible = open
+		if not open and index==0:passage_view(root,Vector3.ZERO,Vector3.ZERO)
 	if index!=0:
 		return
 	# A reversing winch pays out exactly as much rope as the load travels.
@@ -80,7 +138,7 @@ static func _sync_passage(root:Node3D, a:Dictionary, s:State) -> void:
 	(root.get_node("WindingWheel") as Node3D).rotation.z = arc
 	var load_height := WEIGHT_Y-0.51*arc
 	(root.get_node("Counterweight") as Node3D).position.y = load_height
-	(root.get_node("LiftRope") as Node3D).scale.y = 2.33-load_height-0.29
+	(root.get_node("LiftRope") as Node3D).scale.y = PULLEY_BOTTOM-load_height-0.29
 
 func _landmark(a:Dictionary, s:State) -> Node3D:
 	var root := Node3D.new()
@@ -130,6 +188,9 @@ func _landmark(a:Dictionary, s:State) -> Node3D:
 	var shell := MeshInstance3D.new()
 	shell.mesh = mesh
 	root.add_child(shell)
+	if not _ends.is_empty():
+		shell.name="Adit"
+		root.set_meta("sections",[mesh,_section(mesh,1),_section(mesh,2),_section(mesh,3)])
 	if a.kind=="dungeon":
 		_passage(root,a.id=="dungeon0")
 		_sync_passage(root,a,s)
@@ -163,10 +224,12 @@ func _passage(root:Node3D, mine:bool) -> void:
 	_box(Vector3(0,.94,.202),Vector3(.299,.299,.042),Color("#d75030"),PI*.25)
 	_box(Vector3(0,.94,.236),Vector3(.208,.061,.046),Color("#ffe4a8"))
 	_part(root,"Shutter",Vector3.ZERO)
-	# A pair of inset threshold arrows points into the usable passage.
+	if mine:(root.get_node("Shutter") as Node3D).scale=Vector3(1.78,1.49,1.)
+	# Seat each arrow on its own tread or iron tie plate.
 	for i:int in 2:
+		var center := _tie(7+i)+Y*.049 if mine else FIRST_TREAD+STEP*(i+1)+Y*.054
+		var p := center-Z*.107
 		for d:float in [-1.0,1.0]:
-			var p := Vector3(0,.175,.525+i*.30)
 			var tip := p+Vector3(.237*d,0,.143)
 			_quad(p,p+Z*.071,tip+Z*.071,tip,_fire,true)
 	_part(root,"Approach",Vector3.ZERO,true)
@@ -191,7 +254,7 @@ func _passage(root:Node3D, mine:bool) -> void:
 	_box(Y*.272,Vector3(.122,.097,.14),GOLD)
 	_part(root,"Counterweight",Vector3(WINCH.x-.51,WEIGHT_Y,WINCH.z))
 	_box(-Y*.5,Vector3(.031,1,.036),Color("#cb9756"))
-	_part(root,"LiftRope",Vector3(WINCH.x-.51,2.33,WINCH.z))
+	_part(root,"LiftRope",Vector3(WINCH.x-.51,PULLEY_BOTTOM,WINCH.z))
 
 func _arc_hub() -> void:
 	for i:int in 8:
@@ -203,6 +266,8 @@ func _tri(a:Vector3,b:Vector3,c:Vector3,tint:Color,lit:bool=false) -> void:
 	var face := (b-a).cross(c-a)
 	if face.length_squared() < 0.000000001:
 		return
+	if lit:_written.y+=3
+	else:_written.x+=3
 	var target := _lit if lit else _relief
 	_lights = _lights or lit
 	target.set_normal(face.normalized())
@@ -282,38 +347,61 @@ func _lantern(p:Vector3) -> void:
 		_box(p+Y*.161+X.rotated(Y,j*PI*.5)*.102,Vector3(.017,.24,.017),GOLD)
 	_facet(p+Y*.39,.027,.027,.085,GOLD)
 
-# Crosscut gallery. The timber sets become narrower and colder under the
-# overhang. Separate depths give the shaft parallax even at low camera pitch.
-func _gallery() -> void:
-	_box(Vector3(0,0.97,-1.66),Vector3(1.64,2.02,.16),Color("#070b19"))
-	_box(Vector3(0,.021,-.646),Vector3(1.5,.04,1.84),Color("#14111d"))
-	for side:float in [-1.0,1.0]:
-		_box(Vector3(.795*side,1,-.807),Vector3(.131,2.17,1.67),Color("#2b2632"))
-		for n:int in 3:
-			var z := -.29-.525*n
-			var x := side*(.632-.085*n)
-			var high := 1.81-.222*n
-			var timber := Color("#754934").lerp(Color("#131527"),n*.39)
-			var iron := Color("#45414a").darkened(.125*n)
-			_box(Vector3(x,high*.5,z),Vector3(.104,high,.124),timber,side*.039)
-			_box(Vector3(x*.5,high,z),Vector3(absf(x)+.132,.126,.126),timber)
-			_box(Vector3(x*.79,high-.178,z+.06),Vector3(.071,.424,.073),timber.lightened(.06),side*.773)
-			for y:float in [.257,high-.31]:
-				_box(Vector3(x+side*(high*.5-y)*.039,y,z),Vector3(.137,.06,.149),iron)
-			# Small amber shaft lamps are inset, leaving the landing clear.
-			var lamp := Vector3(x*.822,high*.7,z+.082)
-			_box(lamp,Vector3(.104,.177,.1),iron)
-			_box(lamp+.059*Z,Vector3(.061,.11,.046),Color("#ffc26d").darkened(.245*n),0,true)
-			_box(lamp+Y*.168,Vector3(.019,.229,.021),iron)
-		# Cover the back of the tunnel and tie the entry to the crown.
-		_rock(Vector3(.958*side,-.13,-1.035),.5,2.74)
-		_rock(Vector3(.554*side,-.096,-1.812),.51,2.36)
-		_rock(Vector3(.728*side,1.838,-.727),.55,1.11)
-	_rock(Vector3(0,1.737,-1.076),.764,1.39)
-	_rock(Vector3(.327,1.92,-.672),.59,1.45)
+# A full-height timber entrance. The rails continue into the actual
+# inclined gallery, with no far wall or forced perspective.
+func _gallery(side:float)->void:
+	_box(Vector3(side*1.58,1.54,-.755),Vector3(.16,3.08,1.59),Color("#44353a"))
+	for n:int in 3:
+		var z := -.22-.60*n
+		var x := side*1.362
+		var timber:=Color("#895334").lerp(Color("#372d35"),n*.33)
+		_box(Vector3(x,1.515,z),Vector3(.212,3.03,.184),timber)
+		for h:float in [.18,.60,2.06,2.82]:
+			_box(Vector3(x,h,z),Vector3(.242,.082,.208),IRON)
+			_box(Vector3(x-side*.124,h,z),Vector3(.009,.039,.044),GOLD)
+		# A glass-fronted lamp facing both inward and down the track.
+		var lamp:=Vector3(x-side*.112,1.78,z+.108)
+		_box(lamp,Vector3(.159,.284,.167),IRON)
+		_box(lamp+Z*.090,Vector3(.115,.174,.019),_fire.darkened(n*.15),0,true)
+		_box(lamp-side*X*.083,Vector3(.017,.174,.115),_fire.darkened(n*.15),0,true)
+		for h:float in [-.112,.112]:
+			_box(lamp+Y*h,Vector3(.182,.034,.183),GOLD.darkened(.22))
+	# Jagged flanks extend slightly past the join to close the outer seams.
+	for n:int in 3:
+		_rock(Vector3(side*2.044,-.128,-1.415+.54*n),.526,3.43-.21*n)
+	_rock(Vector3(side*1.837,1.98,-.746),.486,1.57)
 
-# Steel rail heads grow dull inside the mine. A stepped roadbed and iron
-# tie plates carry the route past the sill into the opening, not a dark decal.
+func _canopy()->void:
+	# Match the shaft's clear wall height and shallow pitched crown.
+	for sign_x:float in [-1.,1.]:
+		var slope:=sign_x*-.236
+		_box(Vector3(.75*sign_x,3.37,-.777),Vector3(1.57,.19,1.56),OAK.darkened(.41),slope)
+		for i:int in 3:
+			var z:float=-.22-.6*i
+			_box(Vector3(.75*sign_x,3.185,z),Vector3(1.57,.215,.19),OAK.darkened(.11*i),slope)
+			_box(Vector3(1.11*sign_x,2.846,z),Vector3(.155,.685,.18),OAK.darkened(.11*i),sign_x*.79)
+		for i:int in 3:
+			_rock(Vector3(sign_x*(.331+.659*i),3.32-.115*i,-.922),.482,1.00-.104*i)
+	for i:int in 5:
+		_rock(Vector3((i-2)*.67,2.984,-.164),.515,1.05-absf(i-2)*.126)
+	_box(Vector3(0,2.992,.21),Vector3(3.29,.23,.39),OAK.lightened(.1))
+	_box(Vector3(0,3.09,.22),Vector3(3.29,.047,.398),OAK.lightened(.27))
+	_box(Vector3(0,3.042,.445),Vector3(.585,.48,.099),IRON)
+	for sign_x:float in [-1.,1.]:
+		_box(Vector3(sign_x*.029,3.051,.507),Vector3(.03,.435,.027),GOLD,sign_x*.76)
+		_box(Vector3(-sign_x*.096,3.175,.517),Vector3(.196,.05,.026),Color("fecc72"),sign_x*.76)
+		_box(Vector3(sign_x*1.067,2.717,.234),Vector3(.143,.817,.221),OAK.darkened(.19),sign_x*.75)
+	_headframe()
+
+func _grade(z:float) -> float:
+	return -.022*smoothstep(1.02,1.9,z)
+
+func _tie(index:int) -> Vector3:
+	var z := -1.465+TIE_SPACING*index
+	return Vector3(0,.044+_grade(z),z)
+
+# Keep both rails parallel through the gallery. Only the camera supplies
+# perspective. Adjacent segments share the same height at each joint.
 func _track() -> void:
 	# Dense dark ballast under the sleepers, thinning to sandy shale.
 	for n:int in 7:
@@ -325,31 +413,34 @@ func _track() -> void:
 				var edge := Vector3(side*(.517+j*.087),.013,z+(j-1)*.096)
 				_tri(edge-.062*X+.106*Z,edge+.113*X+.039*Y,edge-.042*X-.106*Z,shade.darkened((n+j)%4*.067))
 	for i:int in 13:
-		var z := -1.465+.29*i
+		var tie := _tie(i)
+		var z := tie.z
 		var fade := smoothstep(-1.58,.44,z)
-		var gauge := .23+.146*fade
 		var timber := Color("#18131f").lerp(Color("#815037"),fade)
 		var steel := Color("#2d3046").lerp(Color("#b5b5ab"),fade)
-		var lower := -.022 if z>1.31 else 0.0
-		_box(Vector3(0,.044+lower,z),Vector3(gauge*2+.425,.062,.158),timber.darkened(.092*(i%3)),.0)
+		_box(tie,Vector3(HALF_GAUGE*2+.425,.062,.158),timber.darkened(.092*(i%3)))
+		if i in [7,8]:
+			_box(tie+Y*.038,Vector3(.49,.014,.248),IRON)
+		var z0 := z-TIE_SPACING*.5
+		var z1 := z+TIE_SPACING*.5
 		for d:float in [-1.0,1.0]:
-			var g0 := .23+.146*smoothstep(-1.58,.44,z-.145)
-			var g1 := .23+.146*smoothstep(-1.58,.44,z+.145)
-			var from := Vector3(g0*d,.136+lower,z-.145)
-			var to := Vector3(g1*d,.136+lower,z+.145)
+			var from := Vector3(HALF_GAUGE*d,.136+_grade(z0),z0)
+			var to := Vector3(HALF_GAUGE*d,.136+_grade(z1),z1)
 			var lip := X*.039
 			_quad(from-lip,to-lip,to+lip,from+lip,steel)
 			for edge:float in [-1.0,1.0]:
 				_quad(from+lip*edge,to+lip*edge,to+lip*edge-Y*.067,from+lip*edge-Y*.067,steel.darkened(.41))
-			_box(Vector3((gauge+.059)*d,.085+lower,z),Vector3(.043,.037,.05),IRON)
+			if i==12:
+				_quad(to-lip,to-lip-Y*.067,to+lip-Y*.067,to+lip,steel.darkened(.3))
+			_box(tie+Vector3((HALF_GAUGE+.059)*d,.041,0),Vector3(.043,.037,.05),IRON)
 			if i>=7:
-				var pebble := Vector3((gauge+.311+_rng.randf_range(.0,.275))*d,-.028,z)
+				var pebble := Vector3((HALF_GAUGE+.311+_rng.randf_range(.0,.275))*d,-.028,z)
 				_facet(pebble,.098,.044,.093,_stone.darkened(.19),false,5)
 
 # Broken beds thin into scree, so the visible margins are still walkable.
 func _scarps(side:float) -> void:
 	for n:int in 4:
-		var pos := Vector3((1.36+.052*n)*side,.019+.361*n,-.73+.092*n)
+		var pos := Vector3((2.008+.052*n)*side,.019+.361*n,-.73+.092*n)
 		var depth := .87-.084*n
 		var seam := _stone.lerp(Color("#645047"),n*.173)
 		_facet(pos,depth*.89,depth*.77,.382,seam,false,7,-.148*side)
@@ -360,55 +451,44 @@ func _scarps(side:float) -> void:
 			_facet(lip,.109,.067,.047,green,false,5)
 	# Thin diagonal seams break up the rock flanks beside the posts.
 	for n:int in 4:
-		var start := Vector3(side*(1.09+.096*n),.416+n*.147,.598-.106*n)
+		var start := Vector3(side*(1.736+.096*n),.416+n*.147,.598-.106*n)
 		var end := start+X*side*.243+Y*.268-Z*.188
 		_quad(start,end,end+X*.036,start+X*.019,_stone.lightened(.32))
 	for i:int in 8:
-		var p := Vector3(side*_rng.randf_range(1.23,2.14),-.056,_rng.randf_range(-.079,.735))
+		var p := Vector3(side*_rng.randf_range(1.684,2.52),-.056,_rng.randf_range(-.079,.735))
 		_facet(p,_rng.randf_range(.076,.235),.046,_rng.randf_range(.105,.292),_stone.darkened(.069*(i%4)),false,5)
 
 func _adit() -> void:
 	_stone=Color("#66616b")
-	_gallery()
+	_box(Vector3(0,-.021,SHAFT_START*.5),Vector3(3.,.055,-SHAFT_START),Color("#473942"))
 	_track()
-	for sign_x:float in [-1.0,1.0]:
+	_ends.append(_written)
+	for sign_x:float in [-1.,1.]:
+		_gallery(sign_x)
 		_scarps(sign_x)
-		for i:int in 4:
-			_rock(Vector3(sign_x*(1.0+.17*(i%2)),-.06,-.36+i*.25),.38+.084*(i%2),2.44-i*.5)
-		for i:int in 5:
-			_facet(Vector3(sign_x*_rng.randf_range(.74,1.46),0,_rng.randf_range(.45,1.24)),_rng.randf_range(.1,.27),.056,_rng.randf_range(.12,.36),_stone.lightened(i*.037),false,5)
-		_box(Vector3(.779*sign_x,1.07,.205),Vector3(.225,2.2,.305),OAK,sign_x*.048)
+		var x:=1.382*sign_x
+		_box(Vector3(x,1.485,.205),Vector3(.269,2.97,.318),OAK,sign_x*.033)
 		for j:int in 3:
-			_box(Vector3((.764+.053*j)*sign_x,1.07,.364),Vector3(.018,1.97,.013),OAK.darkened(.27),sign_x*.048)
-		for y:float in [.18,.48,1.77,2.03]:
-			var x := sign_x*(.83-y*.048)
-			_box(Vector3(x,y,.205),Vector3(.26,.085,.328),IRON)
-			_box(Vector3(x,y,.385),Vector3(.043,.043,.037),GOLD,.3)
-		_box(Vector3(sign_x*.552,1.806,.234),Vector3(.103,.71,.204),OAK.darkened(.19),sign_x*.75)
-		_box(Vector3(sign_x*.795,1.21,.41),Vector3(.278,.073,.46),IRON)
-		var lamp := Vector3(sign_x*.795,1.193,.627)
+			_box(Vector3(x+sign_x*.052*(j-1),1.50,.369),Vector3(.018,2.87,.013),OAK.darkened(.27),sign_x*.033)
+		for y:float in [.18,.48,1.77,2.708]:
+			var px:=x+sign_x*(1.485-y)*.033
+			_box(Vector3(px,y,.205),Vector3(.301,.085,.328),IRON)
+			_box(Vector3(px,y,.385),Vector3(.048,.048,.037),GOLD,.3)
+		_box(Vector3(sign_x*1.09,1.36,.38),Vector3(.56,.073,.35),IRON)
+		var lamp:=Vector3(sign_x*1.055,1.376,.485)
 		_lantern(lamp)
 		_box(lamp+Y*.669,Vector3(.044,.433,.041),IRON)
 		_box(lamp+Y*.842-Z*.147,Vector3(.118,.113,.431),OAK)
 		_facet(lamp-.022*Y,.137,.138,.037,GOLD,false,7)
 		_facet(lamp+Y*.252,.143,.144,.035,GOLD,false,7)
 		_box(lamp+Y*.135+Z*.089,Vector3(.053,.134,.031),Color("#fff7c1"),0,true)
-		var upright := Vector3(sign_x*.996,.91,.334)
-		_box(upright,Vector3(.105,1.895,.144),OAK.lightened(.17),-.152*sign_x)
+		var upright:=Vector3(sign_x*1.634,1.352,.274)
+		_box(upright,Vector3(.149,2.797,.167),OAK.lightened(.17),-.112*sign_x)
 		for step:int in 3:
-			var angle := sign_x*.15
-			_box(upright+Vector3(.083*sign_x*(step-1),.538*(step-1),.0),Vector3(.157,.096,.195),IRON,-angle)
-	for i:int in 5:
-		_rock(Vector3((i-2)*.44,1.955,-.14),.476,1.04-absf(i-2)*.16)
-	_box(Vector3(0,2.132,.21),Vector3(2.226,.23,.39),OAK.lightened(.1))
-	_box(Vector3(0,2.23,.22),Vector3(2.25,.047,.398),OAK.lightened(.27))
-	_box(Vector3(0,2.202,.445),Vector3(.585,.48,.099),IRON)
-	# Crossed bronze picks, a lantern and vein crystals frame the threshold.
-	for sign_x:float in [-1.0,1.0]:
-		_box(Vector3(sign_x*.029,2.211,.507),Vector3(.03,.435,.027),GOLD,sign_x*.76)
-		_box(Vector3(-sign_x*.096,2.335,.517),Vector3(.196,.05,.026),Color("fecc72"),sign_x*.76)
-		_facet(Vector3(sign_x*1.17,.12,.638),.079,.0,.48,Color("72e6bc"),true,5,.1*sign_x)
-	_headframe()
+			_box(upright+Vector3(.094*sign_x*(step-1),.841*(step-1),0.),Vector3(.19,.096,.195),IRON,-sign_x*.112)
+		_facet(Vector3(sign_x*1.719,.12,.638),.079,.0,.48,Color("72e6bc"),true,5,.1*sign_x)
+		_ends.append(_written)
+	_canopy()
 
 func _headframe() -> void:
 	# The raised headframe breaks up the ridge silhouette. All cables pass
@@ -422,19 +502,19 @@ func _headframe() -> void:
 	_box(WINCH+Vector3(0,-.72,-.228),Vector3(1.265,.092,.23),OAK)
 	_box(WINCH+Vector3(0,-.663,-.221),Vector3(1.359,.038,.227),GOLD.darkened(.22))
 	# Narrow steel guide behind the load, capped with a rope cleat.
-	_box(Vector3(-1.045,1.168,.418),Vector3(.115,1.861,.071),IRON)
-	_box(Vector3(-1.045,2.328,.517),Vector3(.231,.134,.193),GOLD.darkened(.22))
+	_box(Vector3(WINCH.x-.51,1.654,.418),Vector3(.115,2.855,.071),IRON)
+	_box(Vector3(WINCH.x-.51,PULLEY_BOTTOM,.517),Vector3(.231,.134,.193),GOLD.darkened(.22))
 	# Ochre bedrock is capped in pockets of moss and flinty quartz.
 	for i:int in 11:
-		var v := Vector3(.167+i*.084,2.736-0.042*i,.012+.12*sin(i*1.3))
+		var v := Vector3(.167+i*.084,3.566-0.042*i,.012+.12*sin(i*1.3))
 		_facet(v,.154,.102,.137,MOSS.darkened(.1*(i%4)),false,5)
 	for i:int in 5:
 		var angle := i*.638
-		var p := Vector3(1.145+.075*cos(angle),1.083+.084*sin(angle),.274)
+		var p := Vector3(1.765+.075*cos(angle),1.083+.084*sin(angle),.274)
 		_facet(p,.098,.004,.69-.052*i,Color("#7ed6bf").darkened(.084*i),false,5,.124*(2-i))
 	for x:float in [.409,.649,.903]:
-		_box(Vector3(x,2.128,.423),Vector3(.042,.147,.053),IRON)
-		_box(Vector3(x,2.128,.466),Vector3(.044,.045,.041),GOLD,.74)
+		_box(Vector3(x,2.988,.423),Vector3(.042,.147,.053),IRON)
+		_box(Vector3(x,2.988,.466),Vector3(.044,.045,.041),GOLD,.74)
 
 func _vault(index:int) -> void:
 	# Optional sites have their own geology even when they share a region.
@@ -472,7 +552,7 @@ func _vault(index:int) -> void:
 	_facet(Vector3(0,2.2,.411),.15,0,.21,_fire,true,5)
 	_facet(Vector3(0,1.99,.411),0,.15,.21,_fire,true,5)
 	for i:int in 3:
-		_box(Vector3(0,.09-i*.039,.152+i*.31),Vector3(1.52+i*.15,.10,.318),_stone.lightened(.03*i))
+		_box(FIRST_TREAD+i*STEP,Vector3(1.52+i*.15,.10,.318),_stone.lightened(.03*i))
 
 func _crest(index:int, side:float) -> void:
 	# Give each family a readable top profile without adding draw calls.

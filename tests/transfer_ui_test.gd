@@ -56,6 +56,13 @@ func _run() -> void:
 	check(FileAccess.file_exists(export_folder.path_join("pilgrimage.edilas")), "export folder contains validated record")
 	game._transfer_mode = "import_record"
 	game._transfer_selected(export_folder)
+	check(game.stack.back()=="root:review_file" and game._file_review.pending(),"folder imports ask before creating a copy")
+	var decision: Dictionary = game._file_review.panel()
+	check(decision.body.contains("Same copy as Record 01"),"folder import compares the same revision")
+	for row: Dictionary in decision.rows:
+		if row.id.begins_with("confirm_copy:"):
+			game._select(row.id)
+			break
 	data = game.pages.make(null,"transfer")
 	var branch := ""
 	for row: Dictionary in data.rows:

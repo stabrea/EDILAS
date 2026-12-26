@@ -59,12 +59,17 @@ func run()->void:
 		s.pos=Vector2(4*side,-1)
 		var id:="apple" if apples else "poultice"
 		var prior:=s.count(id)
+		var share:=2 if apples else 1
 		for day in 7:
 			check(Council.keeper(s)==choice,"term")
+			var before:=s.count(id)
 			check(use_action(station,"collect")=="close","daily claim")
-			check(use_action(station,"collect")=="","one share")
-			check(s.count(id)==prior+(day+1)*(2 if apples else 1),"actual reward")
+			check(s.count(id)==before+share,"actual reward "+id+" day "+str(day+1))
+			check(use_action(station,"collect")=="" and s.count(id)==before+share,"one share")
 			game.advance(1440)
+			# Each apple batch expires on its third dawn. Poultices keep.
+			var kept:=mini(day+1,2) if apples else day+1
+			check(s.count(id)==prior+kept*share,"retained "+id+" after dawn "+str(day+1))
 		check(use_action(station,"collect")=="" and Council.keeper(s)=="","expiration")
 		s.pos=Vector2(0,-2)
 		check(use_action("beast_queen",choice)=="","new mandate required")

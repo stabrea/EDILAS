@@ -1,7 +1,8 @@
 extends RefCounted
 ## One shared surface per tool. Gripped props pivot at the hand. The anvil
-## rests on the ground and its billet meets the hammer face at 0.825 m.
+## rests on the ground. The workpiece moves independently from the tools.
 const Ink = preload("res://pilgrimage3d/figure_mesh.gd")
+const Workshop = preload("res://pilgrimage3d/smith_workshop.gd")
 const DARK := "303246"
 const STEEL := "728497"
 const EDGE := "cbd8dc"
@@ -20,6 +21,10 @@ static func mesh(id: String) -> ArrayMesh:
 		"hammer": _hammer(m)
 		"anvil": _anvil(m)
 		"tongs": _tongs(m)
+		"trough","rack","coals","steam","hilt","whetstone","bench","cradle","gauntlet","bracer":
+			Workshop.build(m,id)
+		"ripple":
+			m.ring(Vector3.ZERO,Vector2(.14,.23),.004,"b6eff4",Vector3(PI/2,0,0))
 		"book": _book(m)
 		"quill": _quill(m)
 		"orb": _orb(m)
@@ -37,7 +42,13 @@ static func mesh(id: String) -> ArrayMesh:
 			push_error("Unknown village tool "+id)
 			return null
 	var item := m.finish()
-	if id in ["orb","spark","lantern","anvil"]:
+	if id=="steam":
+		var mist := item.surface_get_material(0).duplicate() as StandardMaterial3D
+		mist.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mist.albedo_color = Color(1,1,1,.24)
+		mist.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		item.surface_set_material(0,mist)
+	if id in ["orb","spark","lantern","coals"]:
 		var glow := item.surface_get_material(0).duplicate() as StandardMaterial3D
 		glow.emission_enabled = true
 		glow.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
@@ -51,22 +62,77 @@ static func _shaft(m: Ink, a: float, b: float, r: float, color: String) -> void:
 	m.rod(Vector3.UP*a,Vector3.UP*b,r,r,color,8)
 
 static func _hammer(m: Ink) -> void:
-	_shaft(m,-0.134,0.445,0.026,OAK)
-	_shaft(m,-0.105,0.108,0.031,HIDE)
-	for y: float in [-0.126,0.101,0.272]:
-		_shaft(m,y,y+0.021,0.034,BRASS)
-	m.box(Vector3(0,0.37,0),Vector3(0.209,0.15,0.144),DARK)
-	for side: float in [-1.0,1.0]:
-		m.box(Vector3(0,0.37,0.079*side),Vector3(0.24,0.16,0.022),STEEL)
-		m.box(Vector3(0,0.445,0.079*side),Vector3(0.23,0.01,0.022),EDGE)
-		m.box(Vector3(0.104*side,0.37,0),Vector3(0.008,0.075,0.075),BRASS,Vector3(PI/4,0,0))
-	m.box(Vector3(0,0.449,0),Vector3(0.09,0.008,0.068),BRASS)
+	# Positive Z is the striking end. Keep its center exactly on Jobs.HEAD,
+	# which also drives the strike pose, billet and spark origins.
+	m.finish_type = m.HIDE
+	m.loft([[-.093,.018,.022,0,-.001],[-.083,.023,.026,0,-.001],
+		[-.057,.017,.021,0,0],[.061,.016,.020,0,0],[.156,.014,.018,0,-.003],
+		[.257,.018,.024,0,0],[.315,.018,.022,0,0]],Color("bf804b"),10)
+	# A continuous spiral follows the oval leather grip and rises slightly
+	# above it. Unlike a stack of rings, there is no seam on the far side.
+	m.loft([[-.065,.019,.023,0,0],[.055,.019,.023,0,0]],Color("562d20"),10)
+	var last := Vector3.ZERO
+	for i in 49:
+		var a := i*TAU/12.
+		var at := Vector3(.0196*cos(a),-.063+.00225*i,.0238*sin(a))
+		var width := Vector3.UP*.009
+		if i>0:m.quad(last,last+width,at+width,at,Color("955438"))
+		last = at
+	for side: float in [-1.,1.]:
+		var x := Vector3.RIGHT*side
+		m.tri(x*.0164+Vector3.UP*.066,x*.0163+Vector3(0,.072,.004),
+			x*.0141+Vector3(0,.157,-.003),Color("965732"))
+		m.tri(x*.0148+Vector3(0,.166,-.002),x*.0172+Vector3(0,.244,.001),
+			x*.0169+Vector3(0,.229,-.003),Color("e0a460"))
+	m.finish_type = m.BRASS
+	for y in [-.071,.055]:
+		m.loft([[y,.02,.024,0,0],[y+.007,.02,.024,0,0]],Color("ce9050"),8)
+	m.finish_type = m.IRON
+	m.loft([[.247,.018,.024,0,0],[.253,.021,.027,0,0],
+		[.269,.022,.027,0,0],[.285,.027,.029,0,0]],Color("494547"),8)
+	# Radiused cross peen, broad cheeks, neck, then a dressed octagonal face.
+	# The polished rims catch the skylight as the smith raises the head.
+	var hoops: Array = []
+	for row: Vector3 in [Vector3(-.108,.042,.003),Vector3(-.104,.044,.008),
+			Vector3(-.093,.043,.011),Vector3(-.037,.033,.032),
+			Vector3(-.023,.037,.039),Vector3(.022,.037,.039),
+			Vector3(.041,.033,.032),Vector3(.054,.033,.032),
+			Vector3(.064,.039,.038),Vector3(.077,.039,.038),Vector3(.082,.034,.034)]:
+		var ring: Array[Vector3] = []
+		for edge: Vector2 in [Vector2(-.68,-1),Vector2(.68,-1),Vector2(1,-.68),Vector2(1,.68),
+				Vector2(.68,1),Vector2(-.68,1),Vector2(-1,.68),Vector2(-1,-.68)]:
+			ring.append(Vector3(edge.x*row.y,.322+edge.y*row.z,row.x))
+		hoops.append(ring)
+	const TINT := ["abbaca","82909f","606676","454659","3d414e","525969","393f4e","7e909f","556174","c6dbe4"]
+	for i in hoops.size()-1:
+		var a: Array = hoops[i]
+		var b: Array = hoops[i+1]
+		m.finish_type = m.HONED if i<2 or i>=7 else m.IRON
+		for j in 8:
+			m.quad(a[j-1],a[j],b[j],b[j-1],Color(TINT[i]).lightened(.14 if j%2==0 else 0.))
+	for j in 8:
+		m.tri(Vector3(0,.322,.082),hoops[-1][j-1],hoops[-1][j],Color("bbcbd4"))
+		m.tri(Vector3(0,.322,-.108),hoops[0][j],hoops[0][j-1],Color(STEEL))
+	# End grain and driven wedge visible through the eye. The forge's brass
+	# mark sits on both cheeks, small enough to keep the hammer legible.
+	m.finish_type = m.HIDE
+	m.loft([[.358,.014,.02,0,0],[.365,.015,.021,0,0]],Color("ab6335"),8)
+	m.finish_type = m.IRON
+	m.box(Vector3(0,.365,0),Vector3(.004,.003,.035),EDGE)
+	for sign_x in [-1.,1.]:
+		var at := Vector3(.0371*sign_x,.322,0)
+		m.finish_type = m.BRASS
+		m.rod(at,at+Vector3.RIGHT*.0016*sign_x,.016,.012,"e0a651",4)
+		m.finish_type = m.IRON
+		m.rod(at+Vector3.RIGHT*.0016*sign_x,at+Vector3.RIGHT*.0022*sign_x,.007,.006,"604238",4)
 
 static func _anvil(m: Ink) -> void:
+	m.finish_type = m.HIDE
 	m.loft([[0,0.198,0.2,0,0],[0.48,0.166,0.168,0,0]],Color(OAK),10)
 	for i: int in 9:
 		var d := Vector3(cos(i*TAU/9),0,sin(i*TAU/9))
 		m.rod(d*0.195,d*0.165+Vector3.UP*0.466,0.006,0.007,HIDE,4)
+	m.finish_type = m.IRON
 	_shaft(m,0.06,0.111,0.199,DARK)
 	_shaft(m,0.4,0.452,0.18,DARK)
 	_shaft(m,0.449,0.459,0.178,BRASS)
@@ -74,15 +140,51 @@ static func _anvil(m: Ink) -> void:
 	m.loft([[0.525,0.18,0.16,0,0],[0.626,0.087,0.081,0,0],[0.727,0.187,0.134,0,0]],Color(STEEL),8)
 	m.box(Vector3(0,0.74,0),Vector3(0.355,0.08,0.252),DARK)
 	m.rod(Vector3(0,0.739,0.11),Vector3(0,0.765,0.223),0.051,0.009,STEEL)
+	m.finish_type = m.HONED
 	m.box(Vector3(0,0.78,0),Vector3(0.37,0.02,0.261),EDGE)
-	m.box(Vector3(0,0.806,0),Vector3(0.383,0.032,0.072),"ff6515")
-	m.box(Vector3(0,0.821,0),Vector3(0.196,0.008,0.069),"fff691")
+
+# Each hammer blow draws out the blade, leaving the shoulder under the
+# hammer at its original thickness. The last passes dress the bevels.
+static func steel(blows: int) -> ArrayMesh:
+	var key := "steel"+str(blows)
+	if _cache.has(key): return _cache[key]
+	var m := Ink.new()
+	var drawn := float(blows)/9.
+	var length := lerpf(.268,.593,drawn)
+	var half_width := lerpf(.047,.035,drawn)
+	var sections := [
+		[-.038,.019,.014], [.032,.021,.014], [.052,half_width,.0175],
+		[.172,half_width,.0175], [length*.82,half_width*(1.-.28*drawn),.0175-.010*drawn],
+		[length,half_width*(1.-.986*drawn),.0175-.017*drawn]]
+	var prior: Array[Vector3] = []
+	for row: Array in sections:
+		var x: float = row[0]
+		var w: float = row[1]
+		var h: float = row[2]
+		var edge := h*(.83-.75*drawn)
+		var bevel := w*(.87-.57*drawn)
+		var ring: Array[Vector3] = []
+		for yz: Vector2 in [Vector2(edge,-w),Vector2(h,-bevel),Vector2(h,bevel),Vector2(edge,w),
+				Vector2(-edge,w),Vector2(-h,bevel),Vector2(-h,-bevel),Vector2(-edge,-w)]:
+			ring.append(Vector3(x,yz.x-.0175,yz.y))
+		if not prior.is_empty():
+			for j: int in 8:
+				var tint := "94a7bb" if j%4==2 else "e2f5fa" if j%2==1 else "657285"
+				m.quad(prior[j-1],prior[j],ring[j],ring[j-1],Color(tint))
+		if x<0 or x==length:
+			for j: int in 8:
+				m.tri(Vector3(x,-.0175,0),ring[j-1],ring[j],Color(STEEL))
+		prior = ring
+	_cache[key] = m.finish()
+	return _cache[key]
 
 static func _tongs(m: Ink) -> void:
+	m.finish_type = m.IRON
 	for s: float in [-1.0,1.0]:
 		m.tube([Vector3(-0.046*s,0,-0.09),Vector3(0,0.01*s,0.171),Vector3(0.056*s,0,0.259),
 				Vector3(0.031*s,0,0.32)],[0.012,0.019,0.018,0.012],Color(STEEL),6)
 		m.rod(Vector3(-0.043*s,0,-0.084),Vector3(-0.02*s,0,0.063),0.017,0.014,HIDE)
+	m.finish_type = m.BRASS
 	_shaft_at(m,Vector3(0,0,0.171),0.044,0.025,BRASS)
 
 static func _shaft_at(m: Ink, at: Vector3, half: float, r: float, color: String) -> void:

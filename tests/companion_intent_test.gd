@@ -61,6 +61,39 @@ func _initialize() -> void:
 	s.elapsed=8.0
 	party.tick(s,0.02)
 	check(charge.stun>0.0 and miss.stun==0.0,"line crossing beats nearer miss")
+	s.elapsed=16.0
+	party.tick(s,0.02)
+	check(miss.tell>0 and miss.stun==0.0 and s.flags[Party.KEY].ready==16.0,"keep the next interrupt for an actual threat")
+	miss.target=s.pos
+	party.tick(s,0.02)
+	check(miss.stun>0.0 and s.flags[Party.KEY].ready==24.0,"new threat interrupted without wasting cooldown")
+	s=fixture("garrett")
+	var wolf:=foe(s,"wolf",Vector2(2.5,0))
+	var usual:=Intent.post(s,"marcus",Vector2.ZERO,false)
+	check(usual.x>0.0 and usual.y<0.0,"preferred shoulder")
+	wolf.tell=0.47
+	wolf.line=true
+	wolf.target=Vector2.LEFT
+	wolf.radius=0.65
+	for mate: bool in [false,true]:
+		var alternative:=Intent.post(s,"marcus",Vector2.ZERO,mate)
+		check(alternative.is_finite() and absf(alternative.y)>wolf.radius,"leave the charge lane even during a cached plan")
+		check(alternative.length()<1.5 and not Intent._incoming(wolf,alternative),"nearby safe stance")
+		if not mate:s.battle.companion=alternative
+		else:check(alternative.distance_to(s.battle.companion)>0.7,"distinct flanks")
+	wolf.line=false
+	wolf.target=Vector2(0,2)
+	wolf.zones=[[usual,0.42]]
+	s.elapsed=1.0
+	var evade:=Intent.post(s,"marcus",Vector2.ZERO,false)
+	check(evade.is_finite() and not Intent._incoming(wolf,evade),"step out of secondary splash")
+	wolf.tell=0.0
+	s.elapsed=2.0
+	check(Intent.post(s,"marcus",Vector2.ZERO,false).is_equal_approx(usual),"rejoin preferred shoulder")
+	walls={Vector2i(1,0):true}
+	s.elapsed=3.0
+	check(Intent.post(s,"marcus",Vector2.ZERO,false)==Vector2.INF,"wall blocks hidden wolf")
+	walls.clear()
 	s=fixture("garrett")
 	var rear:=foe(s,"behind",Vector2(-0.4,0))
 	var ahead:=foe(s,"ahead",Vector2(2.5,0))
